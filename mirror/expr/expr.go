@@ -10,7 +10,7 @@ import (
 
 type Expr interface {
 	Type() Type
-	Eval(mirror.Request) (interface{}, error)
+	Eval(*mirror.Request) (interface{}, error)
 	Static() bool
 }
 
@@ -33,7 +33,7 @@ func (e identityExpr) Type() Type {
 	}
 }
 
-func (e identityExpr) Eval(r mirror.Request) (interface{}, error) {
+func (e identityExpr) Eval(r *mirror.Request) (interface{}, error) {
 	return e.v, nil
 }
 
@@ -61,9 +61,9 @@ func (e progExpr) Type() Type {
 	}
 }
 
-func (e progExpr) Eval(r mirror.Request) (interface{}, error) {
+func (e progExpr) Eval(r *mirror.Request) (interface{}, error) {
 	v, _, err := e.prog.Eval(map[string]interface{}{
-		"req": &r,
+		"req": r,
 	})
 	if err != nil {
 		return nil, err
@@ -83,7 +83,7 @@ func (e combineExpr) Type() Type {
 	return TypeString
 }
 
-func (e combineExpr) Eval(r mirror.Request) (interface{}, error) {
+func (e combineExpr) Eval(r *mirror.Request) (interface{}, error) {
 	s := strings.Builder{}
 	for _, p := range e.exprs {
 		v, err := p.Eval(r)

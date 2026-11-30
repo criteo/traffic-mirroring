@@ -21,13 +21,13 @@ func BenchmarkHTTP(b *testing.B) {
 		"parallel": 10
 	}`))
 	require.NoError(b, err)
-	in := make(chan mirror.Request)
+	in := make(chan *mirror.Request)
 	mod.SetInput(in)
 
 	b.ResetTimer()
 
 	for i := 0; i < b.N; i++ {
-		in <- mirror.Request{
+		in <- &mirror.Request{
 			Method: mirror.Method_GET,
 			Path:   "/index.html",
 			Headers: map[string]*mirror.HeaderValue{

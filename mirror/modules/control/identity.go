@@ -15,12 +15,12 @@ func init() {
 
 type Identity struct {
 	ctx *mirror.ModuleContext
-	out chan mirror.Request
+	out chan *mirror.Request
 }
 
 func NewIdentity(ctx *mirror.ModuleContext, cfg []byte) (mirror.Module, error) {
 	return &Identity{
-		out: make(chan mirror.Request),
+		out: make(chan *mirror.Request),
 		ctx: ctx,
 	}, nil
 }
@@ -33,11 +33,11 @@ func (m *Identity) Children() [][]mirror.Module {
 	return nil
 }
 
-func (m *Identity) Output() <-chan mirror.Request {
+func (m *Identity) Output() <-chan *mirror.Request {
 	return m.out
 }
 
-func (m *Identity) SetInput(c <-chan mirror.Request) {
+func (m *Identity) SetInput(c <-chan *mirror.Request) {
 	go func() {
 		for r := range c {
 			m.ctx.HandledRequest()

@@ -29,7 +29,7 @@ var testCases = map[string]interface{}{
 }
 
 func TestParseTmpl(t *testing.T) {
-	r := mirror.Request{
+	r := &mirror.Request{
 		Method:      mirror.Method_GET,
 		HttpVersion: mirror.HTTPVersion_HTTP1_1,
 		Path:        "/index.html",

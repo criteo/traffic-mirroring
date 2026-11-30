@@ -25,7 +25,7 @@ func TestFileJSON(t *testing.T) {
 	mod, err := NewFile(&mirror.ModuleContext{}, []byte(`{"path": "`+f.Name()+`", "format": "json"}`))
 	require.NoError(t, err)
 
-	reqs := []mirror.Request{
+	reqs := []*mirror.Request{
 		{
 			Method:      mirror.Method_GET,
 			Path:        "/index.html",
@@ -44,7 +44,7 @@ func TestFileJSON(t *testing.T) {
 		},
 	}
 
-	in := make(chan mirror.Request, len(reqs))
+	in := make(chan *mirror.Request, len(reqs))
 	for _, r := range reqs {
 		in <- r
 	}
@@ -67,12 +67,12 @@ func TestFileJSON(t *testing.T) {
 		req := mirror.Request{}
 		err := json.Unmarshal(part, &req)
 		require.NoError(t, err)
-		require.True(t, proto.Equal(&reqs[i], &req), "got %v", &req)
+		require.True(t, proto.Equal(reqs[i], &req), "got %v", &req)
 	}
 }
 
-func requestWithMeta() mirror.Request {
-	return mirror.Request{
+func requestWithMeta() *mirror.Request {
+	return &mirror.Request{
 		Time:        timestamppb.New(time.Unix(1700000000, 0)),
 		Method:      mirror.Method_POST,
 		Path:        "/index.html?a=1",
@@ -89,11 +89,11 @@ func requestWithMeta() mirror.Request {
 	}
 }
 
-func writeFile(t *testing.T, path, format string, reqs ...mirror.Request) {
+func writeFile(t *testing.T, path, format string, reqs ...*mirror.Request) {
 	mod, err := NewFile(&mirror.ModuleContext{}, []byte(`{"path": "`+path+`", "format": "`+format+`"}`))
 	require.NoError(t, err)
 
-	in := make(chan mirror.Request, len(reqs))
+	in := make(chan *mirror.Request, len(reqs))
 	for _, r := range reqs {
 		in <- r
 	}
@@ -119,7 +119,7 @@ func TestFileProtoWithMeta(t *testing.T) {
 
 		req := mirror.Request{}
 		require.NoError(t, proto.Unmarshal(contents[:size], &req))
-		require.True(t, proto.Equal(&expected, &req), "record %d: %v", i, &req)
+		require.True(t, proto.Equal(expected, &req), "record %d: %v", i, &req)
 		contents = contents[size:]
 	}
 	require.Empty(t, contents)
@@ -135,14 +135,14 @@ func TestFileJSONWithMeta(t *testing.T) {
 
 	req := mirror.Request{}
 	require.NoError(t, protojson.Unmarshal(bytes.TrimSuffix(contents, []byte{'\n'}), &req))
-	require.True(t, proto.Equal(&expected, &req), "got %v", &req)
+	require.True(t, proto.Equal(expected, &req), "got %v", &req)
 }
 
 func TestFileAppends(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "out")
 	require.NoError(t, os.WriteFile(path, []byte("previous_run\n"), 0o600))
 
-	writeFile(t, path, "json", mirror.Request{Path: "/a"})
+	writeFile(t, path, "json", &mirror.Request{Path: "/a"})
 
 	contents, err := os.ReadFile(path)
 	require.NoError(t, err)

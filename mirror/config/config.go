@@ -23,10 +23,10 @@ func (p *pipeline) Children() [][]mirror.Module {
 	return p.inner.Children()
 }
 
-func (p *pipeline) SetInput(c <-chan mirror.Request) {
+func (p *pipeline) SetInput(c <-chan *mirror.Request) {
 	p.inner.SetInput(c)
 }
-func (p *pipeline) Output() <-chan mirror.Request {
+func (p *pipeline) Output() <-chan *mirror.Request {
 	return p.inner.Output()
 }
 func (p *pipeline) UnmarshalJSON(b []byte) error {

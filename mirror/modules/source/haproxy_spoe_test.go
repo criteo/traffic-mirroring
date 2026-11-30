@@ -43,7 +43,7 @@ func dialSPOE(t *testing.T, path string) net.Conn {
 type spoeTestCase struct {
 	name     string
 	spoe     []byte
-	expected mirror.Request
+	expected *mirror.Request
 }
 
 var spoeTestCases = []spoeTestCase{
@@ -58,7 +58,7 @@ var spoeTestCases = []spoeTestCase{
 			"\x6e\x74\x0b\x63\x75\x72\x6c\x2f\x37\x2e\x36\x34\x2e\x30\x06\x41" +
 			"\x63\x63\x65\x70\x74\x03\x2a\x2f\x2a\x08\x58\x2d\x48\x65\x61\x64" +
 			"\x65\x72\x05\x76\x61\x6c\x75\x65\x00\x00\x04\x62\x6f\x64\x79\x09\x00"),
-		expected: mirror.Request{
+		expected: &mirror.Request{
 			Method:      mirror.Method_GET,
 			Path:        "/the/path",
 			HttpVersion: mirror.HTTPVersion_HTTP1_1,
@@ -85,7 +85,7 @@ var spoeTestCases = []spoeTestCase{
 			"\x21\x61\x70\x70\x6c\x69\x63\x61\x74\x69\x6f\x6e\x2f\x78\x2d\x77" +
 			"\x77\x77\x2d\x66\x6f\x72\x6d\x2d\x75\x72\x6c\x65\x6e\x63\x6f\x64" +
 			"\x65\x64\x00\x00\x04\x62\x6f\x64\x79\x09\x03\x48\x45\x59"),
-		expected: mirror.Request{
+		expected: &mirror.Request{
 			Method:      mirror.Method_POST,
 			Path:        "/",
 			HttpVersion: mirror.HTTPVersion_HTTP1_1,
@@ -114,7 +114,7 @@ var spoeCustomMappingTestCase = []spoeTestCase{
 			"\x70\x74\x03\x2a\x2f\x2a\x00\x00\x04\x62\x6f\x64\x79\x09\x00\x06" +
 			"\x6d\x79\x5f\x76\x61\x72\x08\x0a\x74\x65\x73\x74\x5f\x76\x61\x6c" +
 			"\x75\x65"),
-		expected: mirror.Request{
+		expected: &mirror.Request{
 			Method:      mirror.Method_GET,
 			Path:        "/",
 			HttpVersion: mirror.HTTPVersion_HTTP1_1,
@@ -154,7 +154,7 @@ func TestHAProxySPOE(t *testing.T) {
 			require.NotNil(t, req.Time)
 			require.WithinDuration(t, time.Now(), req.Time.AsTime(), time.Minute)
 			req.Time = nil
-			require.Equal(t, testCase.expected, req)
+			require.True(t, proto.Equal(testCase.expected, req), "got %v", req)
 		})
 	}
 }
@@ -188,7 +188,7 @@ func TestHAProxySPOECustomMapping(t *testing.T) {
 			require.NotNil(t, req.Time)
 			require.WithinDuration(t, time.Now(), req.Time.AsTime(), time.Minute)
 			req.Time = nil
-			require.Equal(t, testCase.expected, req)
+			require.True(t, proto.Equal(testCase.expected, req), "got %v", req)
 		})
 	}
 }

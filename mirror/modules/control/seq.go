@@ -16,7 +16,7 @@ func init() {
 
 type Seq struct {
 	ctx     *mirror.ModuleContext
-	out     <-chan mirror.Request
+	out     <-chan *mirror.Request
 	modules []mirror.Module
 }
 
@@ -26,7 +26,7 @@ func NewSeq(ctx *mirror.ModuleContext, cfg []byte) (mirror.Module, error) {
 		return nil, err
 	}
 
-	var lastOut <-chan mirror.Request
+	var lastOut <-chan *mirror.Request
 	for _, sub := range mods {
 		if lastOut != nil {
 			sub.SetInput(lastOut)
@@ -50,11 +50,11 @@ func (m *Seq) Children() [][]mirror.Module {
 	return [][]mirror.Module{m.modules}
 }
 
-func (m *Seq) Output() <-chan mirror.Request {
+func (m *Seq) Output() <-chan *mirror.Request {
 	return m.out
 }
 
-func (m *Seq) SetInput(c <-chan mirror.Request) {
+func (m *Seq) SetInput(c <-chan *mirror.Request) {
 	if len(m.modules) == 0 {
 		return
 	}

@@ -29,7 +29,7 @@ type SplitByConfig struct {
 
 type splitByModule struct {
 	e             interface{}
-	in            chan mirror.Request
+	in            chan *mirror.Request
 	mod           mirror.Module
 	lastMessageAt time.Time
 }
@@ -40,7 +40,7 @@ type SplitBy struct {
 	// config, so metric labels don't grow with each new value.
 	names       *mirror.Namer
 	ctx         *mirror.ModuleContext
-	out         chan mirror.Request
+	out         chan *mirror.Request
 	modules     map[interface{}]*splitByModule
 	modulesLock sync.Mutex
 	// spare is the pipeline built to check the config, used for the first
@@ -70,7 +70,7 @@ func NewSplitBy(ctx *mirror.ModuleContext, cfg []byte) (mirror.Module, error) {
 	mod := &SplitBy{
 		cfg:           c,
 		names:         names,
-		out:           make(chan mirror.Request),
+		out:           make(chan *mirror.Request),
 		ctx:           ctx,
 		modules:       map[interface{}]*splitByModule{},
 		spare:         spare,
@@ -118,7 +118,7 @@ func (m *SplitBy) Children() [][]mirror.Module {
 	return res
 }
 
-func (m *SplitBy) Output() <-chan mirror.Request {
+func (m *SplitBy) Output() <-chan *mirror.Request {
 	return m.out
 }
 
@@ -126,7 +126,7 @@ func (m *SplitBy) Output() <-chan mirror.Request {
 // sends to the pipelines and closes their inputs, so it can send without
 // holding modulesLock: a slow pipeline no longer blocks the web UI, and the
 // reaper can't close an input during a send.
-func (m *SplitBy) SetInput(c <-chan mirror.Request) {
+func (m *SplitBy) SetInput(c <-chan *mirror.Request) {
 	go func() {
 		reap := time.NewTicker(m.reapEvery)
 		defer reap.Stop()
@@ -155,7 +155,7 @@ func (m *SplitBy) SetInput(c <-chan mirror.Request) {
 	}()
 }
 
-func (m *SplitBy) selectIn(r mirror.Request) (chan mirror.Request, error) {
+func (m *SplitBy) selectIn(r *mirror.Request) (chan *mirror.Request, error) {
 	e, err := m.cfg.Expr.Eval(r)
 	if err != nil {
 		return nil, err
@@ -189,7 +189,7 @@ func (m *SplitBy) selectIn(r mirror.Request) (chan mirror.Request, error) {
 
 	smod := &splitByModule{
 		e:             e,
-		in:            make(chan mirror.Request),
+		in:            make(chan *mirror.Request),
 		mod:           mod,
 		lastMessageAt: time.Now(),
 	}

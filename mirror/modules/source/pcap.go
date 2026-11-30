@@ -39,13 +39,13 @@ type PCapConfig struct {
 type PCap struct {
 	cfg PCapConfig
 	ctx *mirror.ModuleContext
-	out chan mirror.Request
+	out chan *mirror.Request
 }
 
 func NewPCap(ctx *mirror.ModuleContext, cfg []byte) (mirror.Module, error) {
 	mod := &PCap{
 		ctx: ctx,
-		out: make(chan mirror.Request),
+		out: make(chan *mirror.Request),
 	}
 
 	err := json.Unmarshal(cfg, &mod.cfg)
@@ -77,11 +77,11 @@ func (m *PCap) Children() [][]mirror.Module {
 	return nil
 }
 
-func (m *PCap) Output() <-chan mirror.Request {
+func (m *PCap) Output() <-chan *mirror.Request {
 	return m.out
 }
 
-func (m *PCap) SetInput(c <-chan mirror.Request) {
+func (m *PCap) SetInput(c <-chan *mirror.Request) {
 	log.Fatalf("%s: cannot accept input", PCapName)
 }
 
@@ -166,23 +166,23 @@ func (m *PCap) readStream(r io.Reader) {
 	}
 }
 
-func (m *PCap) readRequest(reader *bufio.Reader) (mirror.Request, error) {
+func (m *PCap) readRequest(reader *bufio.Reader) (*mirror.Request, error) {
 	req, err := http.ReadRequest(reader)
 	if err != nil {
-		return mirror.Request{}, err
+		return nil, err
 	}
 
 	body, err := io.ReadAll(req.Body)
 	if err != nil {
-		return mirror.Request{}, err
+		return nil, err
 	}
 
 	method, ok := mirror.Method_value[req.Method]
 	if !ok {
-		return mirror.Request{}, fmt.Errorf("unknown method %q", req.Method)
+		return nil, fmt.Errorf("unknown method %q", req.Method)
 	}
 
-	mreq := mirror.Request{
+	mreq := &mirror.Request{
 		Time:   timestamppb.Now(),
 		Method: mirror.Method(method),
 		// RequestURI keeps the query string, which URL.Path dropped.

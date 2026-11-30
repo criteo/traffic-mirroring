@@ -64,9 +64,9 @@ type File struct {
 
 	file *os.File
 	f    *bufio.Writer
-	out  chan mirror.Request
+	out  chan *mirror.Request
 
-	encoder func(w io.Writer, req mirror.Request) error
+	encoder func(w io.Writer, req *mirror.Request) error
 
 	protoBuf     []byte
 	protoSizeBuf []byte
@@ -92,7 +92,7 @@ func NewFile(ctx *mirror.ModuleContext, cfg []byte) (mirror.Module, error) {
 	mod := &File{
 		ctx: ctx,
 		cfg: c,
-		out: make(chan mirror.Request),
+		out: make(chan *mirror.Request),
 	}
 
 	err = mod.init()
@@ -111,11 +111,11 @@ func (m *File) Children() [][]mirror.Module {
 	return nil
 }
 
-func (m *File) Output() <-chan mirror.Request {
+func (m *File) Output() <-chan *mirror.Request {
 	return m.out
 }
 
-func (m *File) SetInput(c <-chan mirror.Request) {
+func (m *File) SetInput(c <-chan *mirror.Request) {
 	go func() {
 		for r := range c {
 			m.ctx.HandledRequest()
@@ -136,8 +136,8 @@ func (m *File) SetInput(c <-chan mirror.Request) {
 	}()
 }
 
-func (m *File) writeJSON(w io.Writer, req mirror.Request) error {
-	b, err := jsonMarshaler.Marshal(&req)
+func (m *File) writeJSON(w io.Writer, req *mirror.Request) error {
+	b, err := jsonMarshaler.Marshal(req)
 	if err != nil {
 		return err
 	}
@@ -146,9 +146,9 @@ func (m *File) writeJSON(w io.Writer, req mirror.Request) error {
 	return err
 }
 
-func (m *File) writeProto(w io.Writer, req mirror.Request) error {
+func (m *File) writeProto(w io.Writer, req *mirror.Request) error {
 	var err error
-	m.protoBuf, err = proto.MarshalOptions{}.MarshalAppend(m.protoBuf[:0], &req)
+	m.protoBuf, err = proto.MarshalOptions{}.MarshalAppend(m.protoBuf[:0], req)
 	if err != nil {
 		return err
 	}
@@ -178,7 +178,7 @@ func (m *File) init() error {
 		return fmt.Errorf("unknown format %q", m.cfg.Format)
 	}
 
-	path, err := m.cfg.Path.Eval(mirror.Request{})
+	path, err := m.cfg.Path.Eval(&mirror.Request{})
 	if err != nil {
 		return err
 	}
