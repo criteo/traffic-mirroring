@@ -1,18 +1,23 @@
 package source
 
 import (
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
+	"net/http"
 	"os"
 	"strconv"
 	"strings"
 	"time"
 
-	spoe "github.com/criteo/haproxy-spoe-go"
 	"github.com/criteo/traffic-mirroring/mirror"
 	"github.com/criteo/traffic-mirroring/mirror/registry"
+	"github.com/negasus/haproxy-spoe-go/request"
+	"github.com/negasus/haproxy-spoe-go/varint"
+	"github.com/negasus/haproxy-spoe-go/worker"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 	log "github.com/sirupsen/logrus"
@@ -22,12 +27,16 @@ import (
 const (
 	HAProxySPOEName        = "source.haproxy_spoe"
 	DefaultSpoeIdleTimeout = 30
+
+	// spoeMaxFrameSize is the longest frame accepted. HAProxy's frames are
+	// at most tune.bufsize-4 bytes (16 KiB by default).
+	spoeMaxFrameSize = 1 << 20
 )
 
 var (
 	spoeInvalidTotal = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "spoe_invalid_messages_total",
-		Help: "The total number of SPOE messages dropped because an argument could not be mapped",
+		Help: "The total number of SPOE messages and frames dropped because they could not be decoded or mapped",
 	}, []string{"module"})
 )
 
@@ -157,13 +166,6 @@ func (m *HAProxySPOE) SetInput(c <-chan *mirror.Request) {
 }
 
 func (m *HAProxySPOE) start() error {
-
-	agent := spoe.NewWithConfig(m.handleMessage, spoe.Config{
-		ReadTimeout:  time.Second,
-		WriteTimeout: time.Second,
-		IdleTimeout:  m.idleTimeout,
-	})
-
 	var l net.Listener
 	var err error
 	if m.cfg.ListenAddr[0] == '@' {
@@ -180,8 +182,10 @@ func (m *HAProxySPOE) start() error {
 		return err
 	}
 
+	log.Infof("%s: listening on %s", HAProxySPOEName, m.cfg.ListenAddr)
+
 	go func() {
-		err := agent.Serve(l)
+		err := m.serve(l)
 		if err != nil {
 			log.Errorf("%s: %s", HAProxySPOEName, err)
 		}
@@ -191,18 +195,49 @@ func (m *HAProxySPOE) start() error {
 	return nil
 }
 
-func (m *HAProxySPOE) handleMessage(msgs *spoe.MessageIterator) ([]spoe.Action, error) {
-	for msgs.Next() {
-		msg := msgs.Message
+// serve does what agent.Serve does, and also contains a panic to its
+// connection: the frame decoders of haproxy-spoe-go v1.0.9 don't check
+// lengths, so a malformed frame panics, and without the recover a client
+// sending one would bring the whole process down.
+func (m *HAProxySPOE) serve(l net.Listener) error {
+	for {
+		conn, err := l.Accept()
+		if err != nil {
+			if ne, ok := err.(net.Error); ok && ne.Timeout() {
+				continue
+			}
+			return err
+		}
 
+		go func() {
+			defer func() {
+				if r := recover(); r != nil {
+					spoeInvalidTotal.WithLabelValues(m.ctx.Name).Inc()
+					log.Errorf("%s: closing connection after a malformed frame: %v", HAProxySPOEName, r)
+					conn.Close()
+				}
+			}()
+
+			worker.Handle(&spoeConn{
+				Conn:    conn,
+				timeout: m.idleTimeout,
+				invalid: spoeInvalidTotal.WithLabelValues(m.ctx.Name),
+			}, m.handleRequest, spoeLogger{})
+		}()
+	}
+}
+
+// handleRequest is called for each NOTIFY frame, in a goroutine of its own;
+// the library ACKs the frame when it returns. The frame's buffer goes back to
+// a pool then: mapBody copies the body, the other values are copies already.
+func (m *HAProxySPOE) handleRequest(r *request.Request) {
+	for _, msg := range *r.Messages {
 		req := &mirror.Request{Time: timestamppb.Now()}
 
 		// Drop a request with an argument that can't be mapped rather than
 		// mirror it wrong: an unknown method used to be sent as GET.
 		var mapErr error
-		for msg.Args.Next() {
-			arg := msg.Args.Arg
-
+		for _, arg := range msg.KV.Data() {
 			f, ok := m.mapping[arg.Name]
 			if !ok {
 				continue
@@ -221,12 +256,84 @@ func (m *HAProxySPOE) handleMessage(msgs *spoe.MessageIterator) ([]spoe.Action, 
 		m.ctx.HandledRequest()
 		m.out <- req
 	}
+}
 
-	if err := msgs.Error(); err != nil {
-		log.Errorf("%s: error handling message: %s", HAProxySPOEName, err)
+type spoeLogger struct{}
+
+func (spoeLogger) Errorf(format string, args ...interface{}) {
+	log.Errorf(HAProxySPOEName+": "+format, args...)
+}
+
+// spoeConn adds to a SPOE connection what negasus/haproxy-spoe-go v1.0.9
+// lacks: timeouts, and a limit on the frame length.
+type spoeConn struct {
+	net.Conn
+	timeout time.Duration
+	invalid prometheus.Counter
+
+	// header holds the length prefix of the next frame while it is read,
+	// and left the bytes of the current frame still to come.
+	header    [4]byte
+	headerLen int
+	left      uint32
+}
+
+// Read closes a connection idle for timeout, reporting it as closed by the
+// peer (io.EOF), which the library handles as a normal end of connection.
+// It also refuses a frame longer than spoeMaxFrameSize: the library
+// allocates a buffer of the length announced by the 4-byte prefix before
+// reading the frame, so 5 bytes announcing 4 GiB were enough to make the
+// allocation fail, a fatal error no recover can catch.
+func (c *spoeConn) Read(b []byte) (int, error) {
+	if err := c.Conn.SetReadDeadline(time.Now().Add(c.timeout)); err != nil {
+		return 0, err
 	}
+	n, err := c.Conn.Read(b)
+	if ne, ok := err.(net.Error); ok && ne.Timeout() {
+		return n, io.EOF
+	}
+	if ferr := c.checkFrames(b[:n]); ferr != nil {
+		c.invalid.Inc()
+		return 0, ferr
+	}
+	return n, err
+}
 
-	return nil, nil
+func (c *spoeConn) checkFrames(b []byte) error {
+	for len(b) > 0 {
+		if c.left > 0 {
+			skip := uint32(len(b))
+			if skip > c.left {
+				skip = c.left
+			}
+			c.left -= skip
+			b = b[skip:]
+			continue
+		}
+
+		k := copy(c.header[c.headerLen:], b)
+		c.headerLen += k
+		b = b[k:]
+		if c.headerLen < len(c.header) {
+			return nil
+		}
+
+		c.headerLen = 0
+		c.left = binary.BigEndian.Uint32(c.header[:])
+		if c.left == 0 || c.left > spoeMaxFrameSize {
+			return fmt.Errorf("invalid frame length %d", c.left)
+		}
+	}
+	return nil
+}
+
+// Write gives up on a peer that doesn't read its ACKs, instead of blocking
+// the handler forever.
+func (c *spoeConn) Write(b []byte) (int, error) {
+	if err := c.Conn.SetWriteDeadline(time.Now().Add(c.timeout)); err != nil {
+		return 0, err
+	}
+	return c.Conn.Write(b)
 }
 
 func mapMethod(req *mirror.Request, value interface{}) error {
@@ -278,7 +385,7 @@ func mapHeaders(req *mirror.Request, value interface{}) error {
 		return fmt.Errorf("bad type %T received for headers, expected bytes", value)
 	}
 
-	headers, err := spoe.DecodeHeaders(rawHeaders)
+	headers, err := decodeHeaders(rawHeaders)
 	if err != nil {
 		return err
 	}
@@ -312,8 +419,8 @@ func mapMeta(name string) mappingFunc {
 			req.Meta = map[string]*mirror.MetaValue{}
 		}
 
-		// haproxy-spoe-go decodes SPOE int32/int64 as int, uint32/uint64
-		// as uint, ipv4/ipv6 as net.IP and binary as []byte.
+		// haproxy-spoe-go decodes SPOE integers as int32, uint32, int64 and
+		// uint64, ipv4/ipv6 as net.IP and binary as []byte.
 		switch t := value.(type) {
 		case nil:
 			// The sample fetch returned nothing: leave the meta unset.
@@ -329,11 +436,19 @@ func mapMeta(name string) mappingFunc {
 			req.Meta[name] = &mirror.MetaValue{
 				Value: &mirror.MetaValue_String_{String_: t.String()},
 			}
-		case int:
+		case int32:
 			req.Meta[name] = &mirror.MetaValue{
 				Value: &mirror.MetaValue_Int{Int: int64(t)},
 			}
-		case uint:
+		case uint32:
+			req.Meta[name] = &mirror.MetaValue{
+				Value: &mirror.MetaValue_Int{Int: int64(t)},
+			}
+		case int64:
+			req.Meta[name] = &mirror.MetaValue{
+				Value: &mirror.MetaValue_Int{Int: t},
+			}
+		case uint64:
 			req.Meta[name] = &mirror.MetaValue{
 				Value: &mirror.MetaValue_Int{Int: int64(t)},
 			}
@@ -348,4 +463,43 @@ func mapMeta(name string) mappingFunc {
 
 		return nil
 	}
+}
+
+// decodeHeaders decodes the req.hdrs_bin sample: a list of name and value
+// strings, each prefixed with its length as a SPOE varint, ended by an empty
+// name and value.
+func decodeHeaders(b []byte) (http.Header, error) {
+	res := http.Header{}
+	for len(b) > 0 {
+		name, n, err := decodeHeaderString(b)
+		if err != nil {
+			return nil, err
+		}
+		b = b[n:]
+
+		value, n, err := decodeHeaderString(b)
+		if err != nil {
+			return nil, err
+		}
+		b = b[n:]
+
+		if name == "" && value == "" {
+			if len(b) != 0 {
+				return nil, errors.New("error decoding headers: data after the end marker")
+			}
+			break
+		}
+
+		res.Add(name, value)
+	}
+
+	return res, nil
+}
+
+func decodeHeaderString(b []byte) (string, int, error) {
+	l, n := varint.Uvarint(b)
+	if n < 0 || uint64(len(b)-n) < l {
+		return "", 0, errors.New("error decoding headers: truncated")
+	}
+	return string(b[n : n+int(l)]), n + int(l), nil
 }
