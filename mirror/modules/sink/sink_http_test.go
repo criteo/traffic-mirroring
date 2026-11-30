@@ -4,7 +4,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/criteo/traffic-mirroring/mirror"
 	"github.com/stretchr/testify/assert"
@@ -139,4 +141,39 @@ func TestHTTP_content_length(t *testing.T) {
 	require.Equal(t, int64(5), r.contentLength)
 	require.False(t, r.chunked)
 	require.Equal(t, "hello", r.body)
+}
+
+func TestHTTP_parallel(t *testing.T) {
+	const parallel = 4
+	const total = 50
+
+	var current, maxSeen, count int32
+	server := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		n := atomic.AddInt32(&current, 1)
+		for {
+			m := atomic.LoadInt32(&maxSeen)
+			if n <= m || atomic.CompareAndSwapInt32(&maxSeen, m, n) {
+				break
+			}
+		}
+		time.Sleep(5 * time.Millisecond)
+		atomic.AddInt32(&current, -1)
+		atomic.AddInt32(&count, 1)
+	}))
+	defer server.Close()
+
+	mod, err := NewHTTP(&mirror.ModuleContext{}, []byte(`{"target_url": "`+server.URL+`", "timeout": "10s", "parallel": 4}`))
+	require.NoError(t, err)
+
+	in := make(chan mirror.Request)
+	mod.SetInput(in)
+	for i := 0; i < total; i++ {
+		in <- mirror.Request{Method: mirror.Method_GET, Path: "/"}
+	}
+	close(in)
+	for range mod.Output() {
+	}
+
+	require.Equal(t, int32(total), atomic.LoadInt32(&count))
+	require.LessOrEqual(t, atomic.LoadInt32(&maxSeen), int32(parallel))
 }

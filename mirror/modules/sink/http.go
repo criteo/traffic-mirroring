@@ -20,8 +20,7 @@ import (
 )
 
 const (
-	HTTPName      = "sink.http"
-	workerTimeout = 2 * time.Second
+	HTTPName = "sink.http"
 )
 
 var (
@@ -51,13 +50,10 @@ type HTTPConfig struct {
 type HTTP struct {
 	ctx    *mirror.ModuleContext
 	out    chan mirror.Request
-	tasks  chan mirror.Request
 	client *http.Client
 	cfg    HTTPConfig
 
 	numWorkers int
-	maxWorkers int
-	workersWG  sync.WaitGroup
 }
 
 func NewHTTP(ctx *mirror.ModuleContext, cfg []byte) (mirror.Module, error) {
@@ -73,9 +69,9 @@ func NewHTTP(ctx *mirror.ModuleContext, cfg []byte) (mirror.Module, error) {
 		return nil, fmt.Errorf("timeout: %w", err)
 	}
 
-	maxWorkers := 10
+	numWorkers := 10
 	if c.Parallel > 0 {
-		maxWorkers = c.Parallel
+		numWorkers = c.Parallel
 	}
 
 	httpClient := &http.Client{
@@ -92,9 +88,8 @@ func NewHTTP(ctx *mirror.ModuleContext, cfg []byte) (mirror.Module, error) {
 		ctx:        ctx,
 		cfg:        c,
 		out:        make(chan mirror.Request),
-		tasks:      make(chan mirror.Request),
 		client:     httpClient,
-		maxWorkers: maxWorkers,
+		numWorkers: numWorkers,
 	}
 	return mod, nil
 }
@@ -111,24 +106,24 @@ func (m *HTTP) Output() <-chan mirror.Request {
 	return m.out
 }
 
+// SetInput starts a fixed pool of numWorkers workers reading from c. The
+// previous pool grew and shrank with a counter shared by the workers without
+// synchronization, which could leave the counter at its maximum with no
+// worker left and block the pipeline forever.
 func (m *HTTP) SetInput(c <-chan mirror.Request) {
-	go func() {
-		for r := range c {
-			if m.numWorkers >= m.maxWorkers {
-				m.tasks <- r
-			} else {
-				select {
-				case m.tasks <- r:
-				default:
-					go m.runWorker(r)
-					m.numWorkers++
-					m.workersWG.Add(1)
-					log.Debugf("%s: Increase numWorkers to %d/%d", HTTPName, m.numWorkers, m.maxWorkers)
-				}
+	wg := sync.WaitGroup{}
+	wg.Add(m.numWorkers)
+	for i := 0; i < m.numWorkers; i++ {
+		go func() {
+			defer wg.Done()
+			for r := range c {
+				m.sendRequest(r)
 			}
-		}
-		close(m.tasks)
-		m.workersWG.Wait()
+		}()
+	}
+
+	go func() {
+		wg.Wait()
 		close(m.out)
 	}()
 }
@@ -172,27 +167,4 @@ func (m *HTTP) sendRequest(req mirror.Request) {
 
 	io.Copy(ioutil.Discard, res.Body)
 	res.Body.Close()
-}
-
-func (m *HTTP) runWorker(req mirror.Request) {
-	defer m.workersWG.Done()
-
-	m.sendRequest(req)
-	timeout := time.NewTimer(workerTimeout)
-
-	for {
-		select {
-		case req, ok := <-m.tasks:
-			if !ok {
-				return
-			}
-
-			m.sendRequest(req)
-			timeout.Reset(workerTimeout)
-		case <-timeout.C:
-			m.numWorkers--
-			log.Debugf("%s: Timeout, Decrease numWorkers to %d/%d", HTTPName, m.numWorkers, m.maxWorkers)
-			return
-		}
-	}
 }
