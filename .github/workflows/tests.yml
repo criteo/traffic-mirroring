@@ -31,8 +31,11 @@ jobs:
     - name: Build
       run: go build -v -ldflags "-linkmode external -extldflags -static" -tags=netgo .
 
+    - name: Vet
+      run: go vet ./...
+
     - name: Test
-      run: go test -v ./...
+      run: go test -v -race ./...
 
     - name: Check code formatting using gofmt
       run: test -z "$(gofmt -l . | tee /dev/stderr)"
