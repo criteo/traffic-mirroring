@@ -5,7 +5,6 @@ package integration
 import (
 	"bufio"
 	"bytes"
-	"encoding/json"
 	"fmt"
 	"io"
 	"math/rand"
@@ -20,6 +19,7 @@ import (
 	"github.com/criteo/traffic-mirroring/mirror"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/encoding/protojson"
 )
 
 // TestMirrorsRequests checks that method, URI, headers and body reach the
@@ -376,7 +376,7 @@ func readJSONRequests(t *testing.T, path string) []*mirror.Request {
 	sc.Buffer(nil, 1<<20)
 	for sc.Scan() {
 		r := &mirror.Request{}
-		if json.Unmarshal(sc.Bytes(), r) == nil {
+		if protojson.Unmarshal(sc.Bytes(), r) == nil {
 			reqs = append(reqs, r)
 		}
 	}
