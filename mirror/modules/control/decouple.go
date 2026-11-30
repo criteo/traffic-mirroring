@@ -29,7 +29,7 @@ func init() {
 }
 
 type DecoupleConfig struct {
-	Quiet     bool `json:"log"`
+	Quiet     bool `json:"quiet"`
 	QueueSize int  `json:"queue_size"`
 }
 
@@ -96,9 +96,9 @@ func (m *Decouple) SetInput(c <-chan mirror.Request) {
 				d := atomic.SwapUint32(&dropped, 0)
 				p := atomic.SwapUint32(&processed, 0)
 				if d == 0 {
-					log.Debugf("%s: dropped %d of %d requests", DecoupleName, d, p)
+					log.Debugf("%s: dropped %d of %d requests", m.ctx.Name, d, p)
 				} else {
-					log.Warnf("%s: dropped %d of %d requests", DecoupleName, d, p)
+					log.Warnf("%s: dropped %d of %d requests", m.ctx.Name, d, p)
 				}
 
 			}
