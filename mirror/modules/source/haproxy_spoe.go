@@ -254,7 +254,11 @@ func mapBody(req *mirror.Request, value interface{}) error {
 		return fmt.Errorf("bad type %T received for body, expected bytes", value)
 	}
 
-	req.Body = body
+	// body points into the SPOE frame buffer, which goes back to the pool
+	// once the frame is ACKed and is reused for the next frames while the
+	// request is still queued for the sinks: copy it.
+	req.Body = make([]byte, len(body))
+	copy(req.Body, body)
 
 	return nil
 }
