@@ -1,0 +1,27 @@
+global
+    log stdout format raw local0 info
+
+defaults
+    log global
+    mode http
+    option httplog
+    timeout connect 2s
+    timeout client 30s
+    timeout server 30s
+
+frontend fe
+    bind 127.0.0.1:{{.FrontendPort}}
+    # Wait for the whole body so that req.body is complete in the message.
+    option http-buffer-request
+    filter spoe engine mirror config {{.Dir}}/spoe.cfg
+    http-response set-header X-Mirror-Err %[var(txn.mirror.err)] if { var(txn.mirror.err) -m found }
+    default_backend origin
+
+backend origin
+    server origin {{.OriginAddr}}
+
+backend agents
+    mode tcp
+    timeout connect 1s
+    timeout server 30s
+    server agent {{.AgentAddr}}

@@ -311,3 +311,19 @@ In the following example we will do just that :
 | Param | Value                       |
 | ----- | --------------------------- |
 | `rps` | Maximum requests per second |
+
+## Integration tests
+
+`test/integration` runs the agent against a real HAProxy: a sender sends
+requests through HAProxy to an origin, HAProxy mirrors them over SPOE to
+the agent, and the agent replays them to test targets. The tests cover
+request fidelity, body integrity under load, meta routing, fanout, the file
+sink, decouple, rate limiting, split_by, Unix sockets, metrics, and client
+traffic when the agent or the target fails.
+
+They use the `haproxy` binary from `PATH`, or a Docker image:
+
+```sh
+go test -tags integration ./test/integration/
+HAPROXY_IMAGE=haproxy:3.2 go test -tags integration ./test/integration/
+```
