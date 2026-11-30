@@ -2,59 +2,33 @@ package source
 
 import (
 	"bufio"
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"io/ioutil"
 	"net/http"
-	"sync"
+	"time"
 
 	"github.com/criteo/traffic-mirroring/mirror"
 	"github.com/criteo/traffic-mirroring/mirror/registry"
-	"github.com/golang/protobuf/ptypes"
 	"github.com/google/gopacket"
+	"github.com/google/gopacket/layers"
 	"github.com/google/gopacket/pcap"
+	"github.com/google/gopacket/tcpassembly"
+	"github.com/google/gopacket/tcpassembly/tcpreader"
 	log "github.com/sirupsen/logrus"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 const (
 	PCapName = "source.pcap"
+
+	// Streams with no packet for this long are flushed and closed.
+	pcapStreamTimeout = 2 * time.Minute
 )
 
 func init() {
 	registry.Register(PCapName, NewPCap)
-}
-
-type blockingReader struct {
-	buf  bytes.Buffer
-	cond *sync.Cond
-}
-
-func newBlockingReader() *blockingReader {
-	m := sync.Mutex{}
-	return &blockingReader{
-		cond: sync.NewCond(&m),
-		buf:  bytes.Buffer{},
-	}
-}
-
-func (br *blockingReader) Write(b []byte) (ln int, err error) {
-	ln, err = br.buf.Write(b)
-	br.cond.Broadcast()
-	return
-}
-
-func (br *blockingReader) Read(b []byte) (ln int, err error) {
-	ln, err = br.buf.Read(b)
-	if err == io.EOF {
-		br.cond.L.Lock()
-		br.cond.Wait()
-		br.cond.L.Unlock()
-		ln, err = br.buf.Read(b)
-	}
-	return
 }
 
 type PCapConfig struct {
@@ -63,17 +37,15 @@ type PCapConfig struct {
 }
 
 type PCap struct {
-	cfg  PCapConfig
-	ctx  *mirror.ModuleContext
-	out  chan mirror.Request
-	buff *bytes.Buffer
+	cfg PCapConfig
+	ctx *mirror.ModuleContext
+	out chan mirror.Request
 }
 
 func NewPCap(ctx *mirror.ModuleContext, cfg []byte) (mirror.Module, error) {
 	mod := &PCap{
-		ctx:  ctx,
-		out:  make(chan mirror.Request),
-		buff: &bytes.Buffer{},
+		ctx: ctx,
+		out: make(chan mirror.Request),
 	}
 
 	err := json.Unmarshal(cfg, &mod.cfg)
@@ -83,6 +55,10 @@ func NewPCap(ctx *mirror.ModuleContext, cfg []byte) (mirror.Module, error) {
 
 	if len(mod.cfg.Interface) == 0 {
 		return nil, errors.New("interface is required")
+	}
+
+	if mod.cfg.Port <= 0 || mod.cfg.Port > 65535 {
+		return nil, errors.New("port is required")
 	}
 
 	err = mod.start()
@@ -124,34 +100,70 @@ func (m *PCap) start() error {
 	packetSource := gopacket.NewPacketSource(handle, handle.LinkType())
 	log.Infof("%s: capturing on %q with filter %q", PCapName, m.cfg.Interface, filter)
 
-	reader := newBlockingReader()
-	bufReader := bufio.NewReader(reader)
-
-	go func() {
-		for packet := range packetSource.Packets() {
-			appLayer := packet.ApplicationLayer()
-			if appLayer == nil {
-				continue
-			}
-
-			reader.Write(appLayer.Payload())
-		}
-	}()
-
-	go func() {
-		for {
-			req, err := m.readRequest(bufReader)
-			if err != nil {
-				log.Errorf("%s: %s", PCapName, err)
-				continue
-			}
-
-			m.ctx.HandledRequest()
-			m.out <- req
-		}
-	}()
+	go m.assemble(packetSource.Packets())
 
 	return nil
+}
+
+// assemble reassembles the TCP streams of the captured packets and parses
+// each stream as its own sequence of HTTP requests. Payloads used to be
+// appended to a single buffer in capture order, so concurrent connections,
+// retransmissions and out-of-order segments interleaved into garbage.
+func (m *PCap) assemble(packets <-chan gopacket.Packet) {
+	assembler := tcpassembly.NewAssembler(tcpassembly.NewStreamPool(&httpStreamFactory{m: m}))
+	flush := time.NewTicker(pcapStreamTimeout / 2)
+	defer flush.Stop()
+
+	for {
+		select {
+		case packet, ok := <-packets:
+			if !ok {
+				assembler.FlushAll()
+				return
+			}
+
+			if packet.NetworkLayer() == nil {
+				continue
+			}
+			tcp, ok := packet.TransportLayer().(*layers.TCP)
+			if !ok {
+				continue
+			}
+
+			assembler.AssembleWithTimestamp(packet.NetworkLayer().NetworkFlow(), tcp, packet.Metadata().Timestamp)
+		case <-flush.C:
+			assembler.FlushOlderThan(time.Now().Add(-pcapStreamTimeout))
+		}
+	}
+}
+
+type httpStreamFactory struct {
+	m *PCap
+}
+
+func (f *httpStreamFactory) New(netFlow, tcpFlow gopacket.Flow) tcpassembly.Stream {
+	r := tcpreader.NewReaderStream()
+	go f.m.readStream(&r)
+	return &r
+}
+
+func (m *PCap) readStream(r io.Reader) {
+	buf := bufio.NewReader(r)
+	for {
+		req, err := m.readRequest(buf)
+		if err == io.EOF {
+			return
+		}
+		if err != nil {
+			// Captured mid-request, or not HTTP: give up on this stream.
+			log.Debugf("%s: %s", PCapName, err)
+			tcpreader.DiscardBytesToEOF(buf)
+			return
+		}
+
+		m.ctx.HandledRequest()
+		m.out <- req
+	}
 }
 
 func (m *PCap) readRequest(reader *bufio.Reader) (mirror.Request, error) {
@@ -160,16 +172,38 @@ func (m *PCap) readRequest(reader *bufio.Reader) (mirror.Request, error) {
 		return mirror.Request{}, err
 	}
 
-	body, _ := ioutil.ReadAll(req.Body)
+	body, err := io.ReadAll(req.Body)
+	if err != nil {
+		return mirror.Request{}, err
+	}
+
+	method, ok := mirror.Method_value[req.Method]
+	if !ok {
+		return mirror.Request{}, fmt.Errorf("unknown method %q", req.Method)
+	}
 
 	mreq := mirror.Request{
-		Time:    ptypes.TimestampNow(),
-		Method:  mirror.Method(mirror.Method_value[req.Method]),
-		Path:    req.URL.Path,
+		Time:   timestamppb.Now(),
+		Method: mirror.Method(method),
+		// RequestURI keeps the query string, which URL.Path dropped.
+		Path:    req.RequestURI,
 		Body:    body,
 		Headers: map[string]*mirror.HeaderValue{},
 	}
 
+	switch {
+	case req.ProtoMajor == 1 && req.ProtoMinor == 1:
+		mreq.HttpVersion = mirror.HTTPVersion_HTTP1_1
+	case req.ProtoMajor == 2:
+		mreq.HttpVersion = mirror.HTTPVersion_HTTP2
+	default:
+		mreq.HttpVersion = mirror.HTTPVersion_HTTP1_0
+	}
+
+	// http.ReadRequest moves Host out of the header map.
+	if req.Host != "" {
+		mreq.Headers["Host"] = &mirror.HeaderValue{Values: []string{req.Host}}
+	}
 	for name, values := range req.Header {
 		mreq.Headers[name] = &mirror.HeaderValue{Values: values}
 	}
