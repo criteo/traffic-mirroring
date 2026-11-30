@@ -1,0 +1,13 @@
+[mirror]
+spoe-agent mirror
+    messages mirror
+    option var-prefix mirror
+    option set-on-error err
+    timeout hello 2s
+    timeout idle 30s
+    timeout processing 1s
+    use-backend agents
+
+spoe-message mirror
+    args spoe_target=req.hdr(x-mirroring-target) method=method path=pathq ver=req.ver headers=req.hdrs_bin body=req.body
+    event on-frontend-http-request

@@ -1,0 +1,36 @@
+name: Integration tests
+
+on:
+  push:
+    branches: [ master ]
+  pull_request:
+    branches: [ master ]
+
+permissions:
+  contents: read
+
+jobs:
+  integration:
+    name: HAProxy ${{ matrix.haproxy }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        haproxy: [ "2.8", "3.0", "3.2", "3.4" ]
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Install libpcap
+        run: sudo apt-get update && sudo apt-get install -y libpcap-dev
+
+      - name: Pull HAProxy
+        run: docker pull haproxy:${{ matrix.haproxy }}
+
+      - name: Run integration tests
+        env:
+          HAPROXY_IMAGE: haproxy:${{ matrix.haproxy }}
+        run: go test -race -tags integration -count=1 -v ./test/integration/
