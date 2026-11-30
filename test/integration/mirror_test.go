@@ -323,7 +323,7 @@ func TestAdminEndpoints(t *testing.T) {
 	assert.Equal(t, http.StatusOK, res.StatusCode)
 
 	// The warm-up requests are counted too.
-	assert.GreaterOrEqual(t, metric(t, admin, `requets_total{module="source"}`), float64(n))
+	assert.GreaterOrEqual(t, metric(t, admin, `requests_total{module="source"}`), float64(n))
 	assert.GreaterOrEqual(t, metric(t, admin, `http_response_total{module="sink",status_code="200"}`), float64(n))
 	assert.Equal(t, float64(1), metric(t, admin, `spoe_invalid_messages_total{module="source"}`))
 	assert.NotContains(t, uris(target.requests()), "/dav")
