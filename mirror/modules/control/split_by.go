@@ -43,6 +43,14 @@ type SplitBy struct {
 	out         chan mirror.Request
 	modules     map[interface{}]*splitByModule
 	modulesLock sync.Mutex
+	// spare is the pipeline built to check the config, used for the first
+	// value.
+	spare mirror.Module
+	// forwarders counts the goroutines copying pipeline outputs to out.
+	forwarders sync.WaitGroup
+
+	reapEvery     time.Duration
+	inactiveAfter time.Duration
 }
 
 func NewSplitBy(ctx *mirror.ModuleContext, cfg []byte) (mirror.Module, error) {
@@ -54,19 +62,21 @@ func NewSplitBy(ctx *mirror.ModuleContext, cfg []byte) (mirror.Module, error) {
 
 	// check that the module compiles
 	names := ctx.Names.Clone()
-	_, err = config.CreateModule(c.Pipeline, ctx.Names)
+	spare, err := config.CreateModule(c.Pipeline, ctx.Names)
 	if err != nil {
 		return nil, err
 	}
 
 	mod := &SplitBy{
-		cfg:     c,
-		names:   names,
-		out:     make(chan mirror.Request),
-		ctx:     ctx,
-		modules: map[interface{}]*splitByModule{},
+		cfg:           c,
+		names:         names,
+		out:           make(chan mirror.Request),
+		ctx:           ctx,
+		modules:       map[interface{}]*splitByModule{},
+		spare:         spare,
+		reapEvery:     time.Minute,
+		inactiveAfter: time.Minute,
 	}
-	go mod.reapInactive()
 	return mod, nil
 }
 
@@ -112,23 +122,36 @@ func (m *SplitBy) Output() <-chan mirror.Request {
 	return m.out
 }
 
+// SetInput routes each request to the pipeline of its value. One goroutine
+// sends to the pipelines and closes their inputs, so it can send without
+// holding modulesLock: a slow pipeline no longer blocks the web UI, and the
+// reaper can't close an input during a send.
 func (m *SplitBy) SetInput(c <-chan mirror.Request) {
 	go func() {
-		for r := range c {
-			m.ctx.HandledRequest()
+		reap := time.NewTicker(m.reapEvery)
+		defer reap.Stop()
 
-			m.modulesLock.Lock()
-			in, err := m.selectIn(r)
-			if err != nil {
-				log.Errorf("%s: %s", SplitByName, err)
-				m.modulesLock.Unlock()
-				continue
+		for {
+			select {
+			case r, ok := <-c:
+				if !ok {
+					m.shutdown()
+					return
+				}
+
+				m.ctx.HandledRequest()
+
+				in, err := m.selectIn(r)
+				if err != nil {
+					log.Errorf("%s: %s", SplitByName, err)
+					continue
+				}
+
+				in <- r
+			case <-reap.C:
+				m.reapInactive()
 			}
-
-			in <- r
-			m.modulesLock.Unlock()
 		}
-		close(m.out)
 	}()
 }
 
@@ -138,17 +161,27 @@ func (m *SplitBy) selectIn(r mirror.Request) (chan mirror.Request, error) {
 		return nil, err
 	}
 
+	m.modulesLock.Lock()
+	defer m.modulesLock.Unlock()
+
 	if mod, ok := m.modules[e]; ok {
 		mod.lastMessageAt = time.Now()
 		return mod.in, nil
 	}
 
 	log.Debugf("%s: creating pipeline for value %q", SplitByName, e)
-	mod, err := config.CreateModule(m.cfg.Pipeline, m.names.Clone())
-	if err != nil {
-		return nil, err
+	mod := m.spare
+	m.spare = nil
+	if mod == nil {
+		mod, err = config.CreateModule(m.cfg.Pipeline, m.names.Clone())
+		if err != nil {
+			return nil, err
+		}
 	}
+
+	m.forwarders.Add(1)
 	go func() {
+		defer m.forwarders.Done()
 		for r := range mod.Output() {
 			m.out <- r
 		}
@@ -167,15 +200,29 @@ func (m *SplitBy) selectIn(r mirror.Request) (chan mirror.Request, error) {
 }
 
 func (m *SplitBy) reapInactive() {
-	for range time.Tick(time.Minute) {
-		m.modulesLock.Lock()
-		for k, mod := range m.modules {
-			if time.Since(mod.lastMessageAt) > time.Minute {
-				log.Debugf("%s: destroying incative pipeline for value %q", SplitByName, k)
-				close(mod.in)
-				delete(m.modules, k)
-			}
+	m.modulesLock.Lock()
+	defer m.modulesLock.Unlock()
+
+	for k, mod := range m.modules {
+		if time.Since(mod.lastMessageAt) > m.inactiveAfter {
+			log.Debugf("%s: destroying inactive pipeline for value %q", SplitByName, k)
+			close(mod.in)
+			delete(m.modules, k)
 		}
-		m.modulesLock.Unlock()
 	}
+}
+
+// shutdown closes every pipeline and closes out once they have all flushed
+// their output. Closing out right away made the pipelines still forwarding
+// panic on a send to a closed channel.
+func (m *SplitBy) shutdown() {
+	m.modulesLock.Lock()
+	for k, mod := range m.modules {
+		close(mod.in)
+		delete(m.modules, k)
+	}
+	m.modulesLock.Unlock()
+
+	m.forwarders.Wait()
+	close(m.out)
 }
