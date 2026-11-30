@@ -211,9 +211,12 @@ func (s *stack) send(method, uri string, header http.Header, body []byte) bool {
 	for k, v := range header {
 		req.Header[k] = v
 	}
-	// The client ignores Header["Host"].
+	// The client ignores Header["Host"] and Header["Transfer-Encoding"].
 	if host := header.Get("Host"); host != "" {
 		req.Host = host
+	}
+	if header.Get("Transfer-Encoding") == "chunked" {
+		req.ContentLength = -1
 	}
 
 	res, err := s.client.Do(req)
