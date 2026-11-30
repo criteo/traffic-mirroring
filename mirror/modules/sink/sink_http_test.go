@@ -1,12 +1,14 @@
 package sink
 
 import (
-	"github.com/criteo/traffic-mirroring/mirror"
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/criteo/traffic-mirroring/mirror"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestHTTP(t *testing.T) {
@@ -89,4 +91,52 @@ func TestHTTP_dynamic_target(t *testing.T) {
 	require.Equal(t, 1, reqCount1)
 	require.Equal(t, 1, reqCount2)
 
+}
+
+// TestHTTP_content_length checks that the body is sent with its length,
+// and that the target gets its own host: load balancers route the mirror to
+// the target by Host, so the mirrored Host must not be kept.
+func TestHTTP_content_length(t *testing.T) {
+	type received struct {
+		host          string
+		contentLength int64
+		chunked       bool
+		body          string
+	}
+	got := make(chan received, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		got <- received{
+			host:          r.Host,
+			contentLength: r.ContentLength,
+			chunked:       len(r.TransferEncoding) > 0,
+			body:          string(b),
+		}
+	}))
+	defer server.Close()
+
+	mod, err := NewHTTP(&mirror.ModuleContext{}, []byte(`{"target_url": "`+server.URL+`", "timeout": "10s"}`))
+	require.NoError(t, err)
+
+	in := make(chan mirror.Request, 1)
+	in <- mirror.Request{
+		Method: mirror.Method_POST,
+		Path:   "/submit?a=1",
+		Headers: map[string]*mirror.HeaderValue{
+			"Host":           {Values: []string{"www.example.com"}},
+			"Content-Length": {Values: []string{"5"}},
+		},
+		Body: []byte("hello"),
+	}
+
+	mod.SetInput(in)
+	close(in)
+	for range mod.Output() {
+	}
+
+	r := <-got
+	require.Equal(t, server.Listener.Addr().String(), r.host)
+	require.Equal(t, int64(5), r.contentLength)
+	require.False(t, r.chunked)
+	require.Equal(t, "hello", r.body)
 }

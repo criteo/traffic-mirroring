@@ -147,10 +147,12 @@ func (m *HTTP) sendRequest(req mirror.Request) {
 		headers[name] = vals.Values
 	}
 
+	// bytes.NewReader lets http.NewRequest set ContentLength, so the body is
+	// not sent chunked.
 	hreq, err := http.NewRequest(
 		req.Method.String(),
 		url,
-		ioutil.NopCloser(bytes.NewBuffer(req.Body)),
+		bytes.NewReader(req.Body),
 	)
 	if err != nil {
 		log.Errorf("%s: could not create request: %s", HTTPName, err)

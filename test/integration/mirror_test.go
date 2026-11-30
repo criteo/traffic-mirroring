@@ -23,10 +23,10 @@ import (
 )
 
 // TestMirrorsRequests checks that method, URI, headers and body reach the
-// target unchanged, for every method and for empty, binary and large
-// bodies. Host is the target's own, so that load balancers route the mirror
-// to the target: the original host travels in X-Real-Host, as in
-// production.
+// target unchanged, for every method and for empty, binary, large and
+// chunked bodies. Host is the target's own, so that load balancers route
+// the mirror to the target: the original host travels in X-Real-Host, as
+// in production.
 func TestMirrorsRequests(t *testing.T) {
 	target := newRecorder(t, 0)
 	targetHost := strings.TrimPrefix(target.URL, "http://")
@@ -69,13 +69,26 @@ func TestMirrorsRequests(t *testing.T) {
 			assert.Equal(t, c.uri, got.URI)
 			assert.Equal(t, string(c.body), string(got.Body))
 			assert.Equal(t, targetHost, got.Host)
+			assert.Equal(t, int64(len(c.body)), got.ContentLength)
+			assert.Empty(t, got.TransferEncoding)
 			for _, name := range []string{"X-Real-Host", "Content-Type", "X-Case", "X-Multi", "User-Agent"} {
 				assert.Equal(t, header[name], got.Header[name], name)
 			}
 		})
 	}
 
-	assert.Len(t, s.origin.requests(), len(cases), "origin requests")
+	// HAProxy decodes a chunked body: the mirror sends it with a length.
+	t.Run("POST chunked", func(t *testing.T) {
+		body := []byte("sent in chunks")
+		require.True(t, s.send(http.MethodPost, "/chunked", http.Header{"Transfer-Encoding": {"chunked"}}, body))
+
+		got := target.wait(t, len(cases)+1, 5*time.Second)[len(cases)]
+		assert.Equal(t, string(body), string(got.Body))
+		assert.Equal(t, int64(len(body)), got.ContentLength)
+		assert.Empty(t, got.TransferEncoding)
+	})
+
+	assert.Len(t, s.origin.requests(), len(cases)+1, "origin requests")
 }
 
 // TestBodiesStayIntactWhenSinkLags sends many concurrent requests with
