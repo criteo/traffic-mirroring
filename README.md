@@ -370,7 +370,7 @@ With `listen_addr` set, `/metrics` exposes, labelled by module name:
 
 | Metric                                  | Meaning                                                  |
 | --------------------------------------- | -------------------------------------------------------- |
-| `requets_total`                         | Requests handled by each module                          |
+| `requests_total`                        | Requests handled by each module                          |
 | `http_response_total{status_code}`      | Responses received by `sink.http`                        |
 | `http_response_time_seconds`            | Response time histogram of `sink.http`                   |
 | `file_written_bytes_total`              | Bytes written by `sink.file`                             |

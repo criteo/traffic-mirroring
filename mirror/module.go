@@ -12,8 +12,8 @@ import (
 
 var (
 	RequestsTotal = promauto.NewCounterVec(prometheus.CounterOpts{
-		Name: "requets_total",
-		Help: "The total number of requets handled by the module",
+		Name: "requests_total",
+		Help: "The total number of requests handled by the module",
 	}, []string{"module"})
 )
 
