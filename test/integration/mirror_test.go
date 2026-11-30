@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"math/rand"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -330,8 +331,9 @@ func TestAdminEndpoints(t *testing.T) {
 }
 
 // TestClientTrafficSurvivesFailures checks that client traffic is served
-// when the agent or the target is unavailable, and that mirroring resumes
-// after an agent restart.
+// when the agent or the target is unavailable, that mirroring resumes
+// after an agent restart, and that malformed SPOE frames only close their
+// connection.
 func TestClientTrafficSurvivesFailures(t *testing.T) {
 	t.Run("agent down", func(t *testing.T) {
 		s := startStack(t, stackConfig{agentDown: true})
@@ -362,6 +364,27 @@ func TestClientTrafficSurvivesFailures(t *testing.T) {
 		got := target.wait(t, 2, 5*time.Second)
 		assert.Equal(t, "/before", got[0].URI)
 		assert.Equal(t, "/after", got[len(got)-1].URI)
+	})
+
+	t.Run("malformed SPOE frames", func(t *testing.T) {
+		target := newRecorder(t, 0)
+		s := startStack(t, stackConfig{pipeline: []any{httpSink(target.URL, nil)}})
+
+		for _, frame := range [][]byte{
+			{0, 0, 0, 5, 1, 0, 0, 0, 1}, // HAPROXY-HELLO cut after the flags
+			{0xff, 0xff, 0xff, 0xff, 3}, // a NOTIFY announcing 4 GiB
+			[]byte("GET / HTTP/1.1\r\n\r\n"),
+		} {
+			c, err := net.Dial("tcp", s.listen)
+			require.NoError(t, err)
+			c.Write(frame)
+			c.SetReadDeadline(time.Now().Add(time.Second))
+			c.Read(make([]byte, 64))
+			c.Close()
+		}
+
+		require.True(t, s.send(http.MethodGet, "/after", nil, nil))
+		assert.Equal(t, "/after", target.wait(t, 1, 5*time.Second)[0].URI)
 	})
 }
 

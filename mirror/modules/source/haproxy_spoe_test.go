@@ -3,10 +3,13 @@ package source
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"io/ioutil"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -25,18 +28,10 @@ const preamble = "\x00\x00\x00\x7b\x01\x00\x00\x00\x01\x00\x00\x12\x73\x75\x70\x
 	"\x32\x39\x45\x2d\x42\x33\x34\x30\x2d\x34\x42\x38\x37\x2d\x39\x34" +
 	"\x41\x45\x2d\x42\x44\x38\x31\x36\x46\x42\x45\x39\x33\x32\x46"
 
-// openSPOEConns keeps the test connections reachable, so the garbage
-// collector doesn't close them. When haproxy-spoe-go v1.0.8 sees a
-// connection close (or hits its 1 s read timeout) it writes its DISCONNECT
-// frame while its reply goroutine may still be writing an ACK, a data race
-// go test -race reports. The tests leave connections open and finish well
-// within the timeout.
-var openSPOEConns []net.Conn
-
 func dialSPOE(t *testing.T, path string) net.Conn {
 	conn, err := net.Dial("unix", path)
 	require.NoError(t, err)
-	openSPOEConns = append(openSPOEConns, conn)
+	t.Cleanup(func() { conn.Close() })
 	return conn
 }
 
@@ -296,8 +291,10 @@ func TestMapMetaTypes(t *testing.T) {
 		{[]byte("b"), &mirror.MetaValue{Value: &mirror.MetaValue_String_{String_: "b"}}},
 		{net.ParseIP("10.0.0.1").To4(), &mirror.MetaValue{Value: &mirror.MetaValue_String_{String_: "10.0.0.1"}}},
 		{net.ParseIP("2001:db8::1"), &mirror.MetaValue{Value: &mirror.MetaValue_String_{String_: "2001:db8::1"}}},
-		{-3, &mirror.MetaValue{Value: &mirror.MetaValue_Int{Int: -3}}},
-		{uint(443), &mirror.MetaValue{Value: &mirror.MetaValue_Int{Int: 443}}},
+		{int32(-3), &mirror.MetaValue{Value: &mirror.MetaValue_Int{Int: -3}}},
+		{uint32(443), &mirror.MetaValue{Value: &mirror.MetaValue_Int{Int: 443}}},
+		{int64(-1 << 40), &mirror.MetaValue{Value: &mirror.MetaValue_Int{Int: -1 << 40}}},
+		{uint64(1 << 40), &mirror.MetaValue{Value: &mirror.MetaValue_Int{Int: 1 << 40}}},
 		{true, &mirror.MetaValue{Value: &mirror.MetaValue_Bool{Bool: true}}},
 		{nil, nil},
 	} {
@@ -309,4 +306,145 @@ func TestMapMetaTypes(t *testing.T) {
 		}
 		require.True(t, proto.Equal(tc.expected, req.Meta["k"]), "%T: got %v", tc.in, req.Meta["k"])
 	}
+}
+
+// haproxy-spoe-go v1.0.8 wrote its DISCONNECT frame, when a connection
+// closed, while its reply goroutine could still be writing an ACK: go test
+// -race reported it as soon as a test closed a connection.
+func TestHAProxySPOECloseWhileReplying(t *testing.T) {
+	sock := filepath.Join(socketDir(t), "spoe.sock")
+	mod, err := NewHAProxySPOE(&mirror.ModuleContext{}, []byte(`{"listen_addr": "@`+sock+`"}`))
+	require.NoError(t, err)
+
+	const conns = 20
+	for i := 0; i < conns; i++ {
+		go func() {
+			conn, err := net.Dial("unix", sock)
+			if err != nil {
+				return
+			}
+			conn.Write([]byte(preamble))
+			// Wait for AGENT-HELLO, then close right after NOTIFY, while the
+			// agent handles it and writes the ACK.
+			conn.Read(make([]byte, 1024))
+			conn.Write(spoeTestCases[0].spoe)
+			conn.Close()
+		}()
+	}
+
+	// Every NOTIFY is handled before its connection is closed.
+	n := 0
+	timeout := time.After(500 * time.Millisecond)
+loop:
+	for {
+		select {
+		case <-mod.Output():
+			n++
+		case <-timeout:
+			break loop
+		}
+	}
+	require.Equal(t, conns, n)
+}
+
+func TestHAProxySPOEIdleTimeout(t *testing.T) {
+	sock := filepath.Join(socketDir(t), "spoe.sock")
+	_, err := NewHAProxySPOE(&mirror.ModuleContext{}, []byte(`{"listen_addr": "@`+sock+`", "idle_timeout": "100ms"}`))
+	require.NoError(t, err)
+
+	conn := dialSPOE(t, sock)
+	conn.Write([]byte(preamble))
+
+	// The agent answers HELLO, then closes the connection once it has been
+	// idle for 100ms.
+	conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	start := time.Now()
+	_, err = io.ReadAll(conn)
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, time.Since(start), 100*time.Millisecond)
+	require.Less(t, time.Since(start), time.Second)
+}
+
+func TestDecodeHeaders(t *testing.T) {
+	h, err := decodeHeaders([]byte("\x04Host\x07a.b.com\x01X\x011\x01X\x012\x00\x00"))
+	require.NoError(t, err)
+	require.Equal(t, http.Header{"Host": {"a.b.com"}, "X": {"1", "2"}}, h)
+
+	long := strings.Repeat("v", 300)
+	h, err = decodeHeaders(append([]byte("\x01L\xfc\x03"), long+"\x00\x00"...))
+	require.NoError(t, err)
+	require.Equal(t, long, h.Get("L"))
+
+	for _, bad := range []string{"\x04Hos", "\x04Host\x07a.b", "\x00\x00\x01X", "\x04Host\xf0"} {
+		_, err := decodeHeaders([]byte(bad))
+		require.Error(t, err, "%q", bad)
+	}
+}
+
+func TestHAProxySPOEMalformedFrame(t *testing.T) {
+	sock := filepath.Join(socketDir(t), "spoe.sock")
+	ctx := &mirror.ModuleContext{Name: "spoe-malformed-test"}
+	mod, err := NewHAProxySPOE(ctx, []byte(`{"listen_addr": "@`+sock+`"}`))
+	require.NoError(t, err)
+
+	conn := dialSPOE(t, sock)
+	conn.Write([]byte(preamble))
+	conn.Read(make([]byte, 1024))
+	// A NOTIFY frame whose message name claims 48 bytes and has 3: the
+	// library panics decoding it.
+	conn.Write([]byte("\x00\x00\x00\x0b\x03\x00\x00\x00\x01\x07\x01\x30abc"))
+
+	// The connection is closed, the process survives and serves the next one.
+	conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_, err = io.ReadAll(conn)
+	require.NoError(t, err)
+	// The library closes the connection while the panic unwinds, before
+	// serve recovers it and counts it.
+	require.Eventually(t, func() bool {
+		return testutil.ToFloat64(spoeInvalidTotal.WithLabelValues("spoe-malformed-test")) == 1
+	}, time.Second, time.Millisecond)
+
+	conn = dialSPOE(t, sock)
+	conn.Write([]byte(preamble))
+	conn.Write(spoeTestCases[0].spoe)
+	req := <-mod.Output()
+	require.Equal(t, "/the/path", req.Path)
+}
+
+func TestHAProxySPOEFrameTooLong(t *testing.T) {
+	sock := filepath.Join(socketDir(t), "spoe.sock")
+	ctx := &mirror.ModuleContext{Name: "spoe-too-long-test"}
+	mod, err := NewHAProxySPOE(ctx, []byte(`{"listen_addr": "@`+sock+`"}`))
+	require.NoError(t, err)
+
+	for _, header := range []string{"\xff\xff\xff\xff\x03", "\x00\x00\x00\x00\x03"} {
+		conn := dialSPOE(t, sock)
+		conn.Write([]byte(header))
+		conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		_, err = io.ReadAll(conn)
+		require.NoError(t, err, "%q: the connection is closed", header)
+	}
+	require.Equal(t, 2.0, testutil.ToFloat64(spoeInvalidTotal.WithLabelValues("spoe-too-long-test")))
+
+	// Frames split across reads are followed.
+	conn := dialSPOE(t, sock)
+	for _, b := range append([]byte(preamble), spoeTestCases[0].spoe...) {
+		conn.Write([]byte{b})
+	}
+	req := <-mod.Output()
+	require.Equal(t, "/the/path", req.Path)
+}
+
+func TestSPOEConnCheckFrames(t *testing.T) {
+	c := &spoeConn{}
+	stream := append([]byte(preamble), spoeTestCases[0].spoe...)
+	stream = append(stream, spoeTestCases[1].spoe...)
+	for _, size := range []int{1, 3, 7, len(stream)} {
+		for i := 0; i < len(stream); i += size {
+			require.NoError(t, c.checkFrames(stream[i:min(i+size, len(stream))]))
+		}
+		require.Zero(t, c.left)
+		require.Zero(t, c.headerLen)
+	}
+	require.Error(t, c.checkFrames([]byte{0, 0x20, 0, 1}))
 }

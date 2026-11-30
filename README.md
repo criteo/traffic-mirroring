@@ -375,7 +375,7 @@ With `listen_addr` set, `/metrics` exposes, labelled by module name:
 | `http_response_time_seconds`            | Response time histogram of `sink.http`                   |
 | `file_written_bytes_total`              | Bytes written by `sink.file`                             |
 | `decouple_dropped_total`                | Requests dropped by `control.decouple`                   |
-| `spoe_invalid_messages_total`           | SPOE messages dropped by `source.haproxy_spoe`           |
+| `spoe_invalid_messages_total`           | SPOE messages and malformed frames dropped by `source.haproxy_spoe` |
 
 ## Integration tests
 
