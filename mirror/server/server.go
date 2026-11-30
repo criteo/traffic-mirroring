@@ -3,6 +3,7 @@ package server
 import (
 	"net/http"
 	"os"
+	"time"
 
 	"github.com/criteo/traffic-mirroring/mirror"
 	"github.com/criteo/traffic-mirroring/mirror/graph"
@@ -29,7 +30,7 @@ func (s *Server) Run() error {
 
 	statikFS, err := fs.New()
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 
 	mux.Handle("/metrics", promhttp.Handler())
@@ -43,8 +44,19 @@ func (s *Server) Run() error {
 	mux.Handle("/web/", http.StripPrefix("/web/", http.FileServer(statikFS)))
 	mux.Handle("/api/graph", http.HandlerFunc(s.graphHandler))
 
+	// http.ListenAndServe has no timeouts: a client that opens connections
+	// and never sends a request keeps them, and their goroutines, forever.
+	srv := &http.Server{
+		Addr:              s.listenAddr,
+		Handler:           mux,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       2 * time.Minute,
+	}
+
 	log.Infof("%s: listening on %s", os.Args[0], s.listenAddr)
-	return http.ListenAndServe(s.listenAddr, mux)
+	return srv.ListenAndServe()
 }
 
 func (s *Server) graphHandler(rw http.ResponseWriter, r *http.Request) {
