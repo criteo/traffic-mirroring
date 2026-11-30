@@ -5,8 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
+	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	spoe "github.com/criteo/haproxy-spoe-go"
@@ -35,8 +36,9 @@ var defaultMappingConfig = map[string]string{
 }
 
 type HAProxySPOEConfig struct {
-	ListenAddr  string `json:"listen_addr"`
-	IdleTimeout string `json:"idle_timeout"`
+	ListenAddr string `json:"listen_addr"`
+	// A duration ("30s", "1m") or a number of seconds (30 or "30").
+	IdleTimeout interface{} `json:"idle_timeout"`
 	Mapping     map[string]string
 }
 
@@ -64,17 +66,17 @@ func NewHAProxySPOE(ctx *mirror.ModuleContext, cfg []byte) (mirror.Module, error
 		return nil, errors.New("listen_addr is required")
 	}
 
-	if mod.cfg.IdleTimeout != "" {
-		t, err := time.ParseDuration(mod.cfg.IdleTimeout)
-		if err != nil {
-			return nil, errors.New("idle_timeout parse")
-		}
-		mod.idleTimeout = t * time.Second
-	} else {
-		mod.idleTimeout = DefaultSpoeIdleTimeout * time.Second
+	mod.idleTimeout, err = parseIdleTimeout(mod.cfg.IdleTimeout)
+	if err != nil {
+		return nil, err
 	}
 
-	mappingCfg := defaultMappingConfig
+	// Copy the defaults: merging into defaultMappingConfig itself leaked the
+	// mapping of one source into every source created after it.
+	mappingCfg := map[string]string{}
+	for k, v := range defaultMappingConfig {
+		mappingCfg[k] = v
+	}
 	for k, v := range mod.cfg.Mapping {
 		mappingCfg[k] = v
 	}
@@ -108,6 +110,26 @@ func NewHAProxySPOE(ctx *mirror.ModuleContext, cfg []byte) (mirror.Module, error
 	return mod, nil
 }
 
+func parseIdleTimeout(v interface{}) (time.Duration, error) {
+	switch t := v.(type) {
+	case nil:
+		return DefaultSpoeIdleTimeout * time.Second, nil
+	case float64:
+		return time.Duration(t * float64(time.Second)), nil
+	case string:
+		if secs, err := strconv.ParseFloat(t, 64); err == nil {
+			return time.Duration(secs * float64(time.Second)), nil
+		}
+		d, err := time.ParseDuration(t)
+		if err != nil {
+			return 0, fmt.Errorf("idle_timeout: %w", err)
+		}
+		return d, nil
+	default:
+		return 0, fmt.Errorf("idle_timeout: unexpected type %T", v)
+	}
+}
+
 func (m *HAProxySPOE) Context() *mirror.ModuleContext {
 	return m.ctx
 }
@@ -135,8 +157,12 @@ func (m *HAProxySPOE) start() error {
 	var l net.Listener
 	var err error
 	if m.cfg.ListenAddr[0] == '@' {
-		syscall.Unlink(m.cfg.ListenAddr[1:])
-		l, err = net.Listen("unix", m.cfg.ListenAddr[1:])
+		path := m.cfg.ListenAddr[1:]
+		// Remove the socket a previous run left behind, and nothing else.
+		if fi, err := os.Lstat(path); err == nil && fi.Mode()&os.ModeSocket != 0 {
+			os.Remove(path)
+		}
+		l, err = net.Listen("unix", path)
 	} else {
 		l, err = net.Listen("tcp", m.cfg.ListenAddr)
 	}

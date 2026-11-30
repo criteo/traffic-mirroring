@@ -1,10 +1,13 @@
 package source
 
 import (
+	"encoding/json"
 	"io/ioutil"
 	"net"
 	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/criteo/traffic-mirroring/mirror"
 	"github.com/stretchr/testify/require"
@@ -166,4 +169,68 @@ func TestHAProxySPOECustomMapping(t *testing.T) {
 			require.Equal(t, testCase.expected, req)
 		})
 	}
+}
+
+func TestParseIdleTimeout(t *testing.T) {
+	for _, tc := range []struct {
+		in       string
+		expected time.Duration
+	}{
+		{`{}`, 30 * time.Second},
+		{`{"idle_timeout": "30s"}`, 30 * time.Second},
+		{`{"idle_timeout": "1m"}`, time.Minute},
+		{`{"idle_timeout": "45"}`, 45 * time.Second},
+		{`{"idle_timeout": 45}`, 45 * time.Second},
+	} {
+		t.Run(tc.in, func(t *testing.T) {
+			cfg := HAProxySPOEConfig{}
+			require.NoError(t, json.Unmarshal([]byte(tc.in), &cfg))
+			d, err := parseIdleTimeout(cfg.IdleTimeout)
+			require.NoError(t, err)
+			require.Equal(t, tc.expected, d)
+		})
+	}
+
+	_, err := parseIdleTimeout("soon")
+	require.Error(t, err)
+}
+
+// socketDir returns a directory short enough for unix socket paths, which
+// t.TempDir() under a long TMPDIR is not.
+func socketDir(t *testing.T) string {
+	dir, err := os.MkdirTemp("/tmp", "spoe")
+	require.NoError(t, err)
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	return dir
+}
+
+func TestHAProxySPOEMappingIsolation(t *testing.T) {
+	dir := socketDir(t)
+
+	custom, err := NewHAProxySPOE(&mirror.ModuleContext{}, []byte(`{
+		"listen_addr": "@`+filepath.Join(dir, "custom.sock")+`",
+		"mapping": {"http_path": "path", "my_var": "meta.my_var"}
+	}`))
+	require.NoError(t, err)
+	require.Contains(t, custom.(*HAProxySPOE).mapping, "http_path")
+
+	plain, err := NewHAProxySPOE(&mirror.ModuleContext{}, []byte(`{
+		"listen_addr": "@`+filepath.Join(dir, "plain.sock")+`"
+	}`))
+	require.NoError(t, err)
+	require.NotContains(t, plain.(*HAProxySPOE).mapping, "http_path")
+	require.NotContains(t, plain.(*HAProxySPOE).mapping, "my_var")
+	require.Len(t, defaultMappingConfig, 5)
+}
+
+func TestHAProxySPOEKeepsNonSocketFile(t *testing.T) {
+	path := filepath.Join(socketDir(t), "not-a-socket")
+	require.NoError(t, os.WriteFile(path, []byte("data"), 0o600))
+
+	_, err := NewHAProxySPOE(&mirror.ModuleContext{}, []byte(`{"listen_addr": "@`+path+`"}`))
+	require.Error(t, err)
+
+	b, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, "data", string(b))
 }

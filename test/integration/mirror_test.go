@@ -286,6 +286,19 @@ func TestUnixSocket(t *testing.T) {
 	assert.Equal(t, "over a socket", string(got[0].Body))
 }
 
+// TestIdleTimeout checks that requests are mirrored when the source sets
+// idle_timeout.
+func TestIdleTimeout(t *testing.T) {
+	target := newRecorder(t, 0)
+	s := startStack(t, stackConfig{
+		source:   obj{"idle_timeout": "30s"},
+		pipeline: []any{httpSink(target.URL, nil)},
+	})
+
+	require.True(t, s.send(http.MethodGet, "/idle", nil, nil))
+	assert.Equal(t, "/idle", target.wait(t, 1, 5*time.Second)[0].URI)
+}
+
 // TestAdminEndpoints checks the agent's health and metrics endpoints.
 func TestAdminEndpoints(t *testing.T) {
 	const n = 5
