@@ -5,7 +5,6 @@ go 1.26.0
 require (
 	github.com/criteo/haproxy-spoe-go v1.0.8
 	github.com/emicklei/dot v1.11.0
-	github.com/gogo/protobuf v1.3.2
 	github.com/golang/protobuf v1.5.4
 	github.com/google/cel-go v0.31.0
 	github.com/google/gopacket v1.1.19
