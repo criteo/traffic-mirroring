@@ -13,12 +13,22 @@ import (
 	spoe "github.com/criteo/haproxy-spoe-go"
 	"github.com/criteo/traffic-mirroring/mirror"
 	"github.com/criteo/traffic-mirroring/mirror/registry"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promauto"
 	log "github.com/sirupsen/logrus"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 const (
 	HAProxySPOEName        = "source.haproxy_spoe"
 	DefaultSpoeIdleTimeout = 30
+)
+
+var (
+	spoeInvalidTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "spoe_invalid_messages_total",
+		Help: "The total number of SPOE messages dropped because an argument could not be mapped",
+	}, []string{"module"})
 )
 
 func init() {
@@ -185,20 +195,27 @@ func (m *HAProxySPOE) handleMessage(msgs *spoe.MessageIterator) ([]spoe.Action, 
 	for msgs.Next() {
 		msg := msgs.Message
 
-		req := mirror.Request{}
+		req := mirror.Request{Time: timestamppb.Now()}
 
+		// Drop a request with an argument that can't be mapped rather than
+		// mirror it wrong: an unknown method used to be sent as GET.
+		var mapErr error
 		for msg.Args.Next() {
 			arg := msg.Args.Arg
 
-			m, ok := m.mapping[arg.Name]
+			f, ok := m.mapping[arg.Name]
 			if !ok {
 				continue
 			}
 
-			err := m(&req, arg.Value)
-			if err != nil {
-				log.Errorf("%s: bad message: %s", HAProxySPOEName, err)
+			if err := f(&req, arg.Value); err != nil && mapErr == nil {
+				mapErr = fmt.Errorf("argument %q: %w", arg.Name, err)
 			}
+		}
+		if mapErr != nil {
+			spoeInvalidTotal.WithLabelValues(m.ctx.Name).Inc()
+			log.Errorf("%s: dropping message: %s", HAProxySPOEName, mapErr)
+			continue
 		}
 
 		m.ctx.HandledRequest()
@@ -246,7 +263,7 @@ func mapVer(req *mirror.Request, value interface{}) error {
 	switch ver {
 	case "1.1":
 		req.HttpVersion = mirror.HTTPVersion_HTTP1_1
-	case "2":
+	case "2", "2.0":
 		req.HttpVersion = mirror.HTTPVersion_HTTP2
 	default:
 		req.HttpVersion = mirror.HTTPVersion_HTTP1_0
@@ -295,12 +312,28 @@ func mapMeta(name string) mappingFunc {
 			req.Meta = map[string]*mirror.MetaValue{}
 		}
 
+		// haproxy-spoe-go decodes SPOE int32/int64 as int, uint32/uint64
+		// as uint, ipv4/ipv6 as net.IP and binary as []byte.
 		switch t := value.(type) {
+		case nil:
+			// The sample fetch returned nothing: leave the meta unset.
 		case string:
 			req.Meta[name] = &mirror.MetaValue{
 				Value: &mirror.MetaValue_String_{t},
 			}
+		case []byte:
+			req.Meta[name] = &mirror.MetaValue{
+				Value: &mirror.MetaValue_String_{string(t)},
+			}
+		case net.IP:
+			req.Meta[name] = &mirror.MetaValue{
+				Value: &mirror.MetaValue_String_{t.String()},
+			}
 		case int:
+			req.Meta[name] = &mirror.MetaValue{
+				Value: &mirror.MetaValue_Int{int64(t)},
+			}
+		case uint:
 			req.Meta[name] = &mirror.MetaValue{
 				Value: &mirror.MetaValue_Int{int64(t)},
 			}
@@ -310,7 +343,7 @@ func mapMeta(name string) mappingFunc {
 			}
 
 		default:
-			return fmt.Errorf("unhandled type for meta %T, allowed values are string, int, bool", value)
+			return fmt.Errorf("unhandled type for meta %T", value)
 		}
 
 		return nil

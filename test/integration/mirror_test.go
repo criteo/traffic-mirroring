@@ -313,6 +313,8 @@ func TestAdminEndpoints(t *testing.T) {
 	for i := 0; i < n; i++ {
 		require.True(t, s.send(http.MethodGet, "/metrics-test", nil, nil))
 	}
+	// The source can't map this method: it drops the request.
+	require.True(t, s.send("PROPFIND", "/dav", nil, nil))
 	target.wait(t, n, 5*time.Second)
 
 	res, err := http.Get("http://" + admin + "/health")
@@ -323,6 +325,8 @@ func TestAdminEndpoints(t *testing.T) {
 	// The warm-up requests are counted too.
 	assert.GreaterOrEqual(t, metric(t, admin, `requets_total{module="source"}`), float64(n))
 	assert.GreaterOrEqual(t, metric(t, admin, `http_response_total{module="sink",status_code="200"}`), float64(n))
+	assert.Equal(t, float64(1), metric(t, admin, `spoe_invalid_messages_total{module="source"}`))
+	assert.NotContains(t, uris(target.requests()), "/dav")
 }
 
 // TestClientTrafficSurvivesFailures checks that client traffic is served
