@@ -1,13 +1,12 @@
 package expr
 
 import (
+	"net/http"
+
 	"github.com/criteo/traffic-mirroring/mirror"
 	"github.com/google/cel-go/cel"
-	"github.com/google/cel-go/checker/decls"
 	"github.com/google/cel-go/common/types"
 	"github.com/google/cel-go/common/types/ref"
-	"github.com/google/cel-go/interpreter/functions"
-	exprpb "google.golang.org/genproto/googleapis/api/expr/v1alpha1"
 )
 
 var (
@@ -17,50 +16,50 @@ var (
 type customLib struct{}
 
 func (customLib) CompileOptions() []cel.EnvOption {
-	reqType := decls.NewObjectType("mirror.Request")
-	dec := []*exprpb.Decl{
-		decls.NewVar("req", reqType),
-		decls.NewFunction("header",
-			decls.NewInstanceOverload(
-				"header",
-				[]*exprpb.Type{reqType, decls.String},
-				decls.String,
+	reqType := cel.ObjectType("mirror.Request")
+	opts := []cel.EnvOption{
+		cel.Types(&mirror.Request{}),
+		cel.Variable("req", reqType),
+		cel.Function("header",
+			cel.MemberOverload(
+				"request_header_string",
+				[]*cel.Type{reqType, cel.StringType},
+				cel.StringType,
+				cel.BinaryBinding(header),
 			),
 		),
 	}
 	for name, v := range mirror.Method_value {
-		c := &exprpb.Constant{ConstantKind: &exprpb.Constant_Int64Value{Int64Value: int64(v)}}
-		dec = append(dec, decls.NewConst(name, decls.Int, c))
+		opts = append(opts, cel.Constant(name, cel.IntType, types.Int(v)))
 	}
 	for name, v := range mirror.HTTPVersion_value {
-		c := &exprpb.Constant{ConstantKind: &exprpb.Constant_Int64Value{Int64Value: int64(v)}}
-		dec = append(dec, decls.NewConst(name, decls.Int, c))
+		opts = append(opts, cel.Constant(name, cel.IntType, types.Int(v)))
 	}
-	return []cel.EnvOption{
-		cel.Types(&mirror.Request{}),
-		cel.Declarations(dec...),
-	}
+	return opts
 }
 
 func (customLib) ProgramOptions() []cel.ProgramOption {
-	return []cel.ProgramOption{
-		cel.Functions(
-			&functions.Overload{
-				Operator: "header",
-				Binary: func(lhs, rhs ref.Val) ref.Val {
-					req := lhs.Value().(*mirror.Request)
-					name := rhs.Value().(string)
+	return nil
+}
 
-					v := req.Headers[name].Values
-					if len(v) == 0 {
-						return types.String("")
-					}
+// header returns the first value of a request header, or "" when the
+// request doesn't have it. It used to dereference a nil *HeaderValue for a
+// missing header, which failed the evaluation.
+func header(lhs, rhs ref.Val) ref.Val {
+	req := lhs.Value().(*mirror.Request)
+	name := string(rhs.(types.String))
 
-					return types.String(v[0])
-				},
-			},
-		),
+	v, ok := req.Headers[name]
+	if !ok {
+		// Sources store canonical names ("User-Agent"), and HTTP header
+		// names are case-insensitive: req.header('user-agent') works too.
+		v = req.Headers[http.CanonicalHeaderKey(name)]
 	}
+	if len(v.GetValues()) == 0 {
+		return types.String("")
+	}
+
+	return types.String(v.GetValues()[0])
 }
 
 func init() {

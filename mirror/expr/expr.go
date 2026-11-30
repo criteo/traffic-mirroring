@@ -6,7 +6,6 @@ import (
 
 	"github.com/criteo/traffic-mirroring/mirror"
 	"github.com/google/cel-go/cel"
-	"github.com/google/cel-go/checker/decls"
 )
 
 type Expr interface {
@@ -48,19 +47,17 @@ type progExpr struct {
 }
 
 func (e progExpr) Type() Type {
-	typ := e.ast.ResultType().String()
+	typ := e.ast.OutputType()
 
-	switch typ {
-	case decls.Double.String():
+	switch {
+	case typ.IsExactType(cel.DoubleType), typ.IsExactType(cel.IntType):
 		return TypeNumber
-	case decls.Int.String():
-		return TypeNumber
-	case decls.String.String():
+	case typ.IsExactType(cel.StringType):
 		return TypeString
-	case decls.Bool.String():
+	case typ.IsExactType(cel.BoolType):
 		return TypeBool
 	default:
-		return Type(typ)
+		return Type(typ.String())
 	}
 }
 
