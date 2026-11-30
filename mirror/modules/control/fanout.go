@@ -31,7 +31,7 @@ func NewFanout(ctx *mirror.ModuleContext, cfg []byte) (mirror.Module, error) {
 		out: make(chan mirror.Request),
 	}
 
-	mods, err := config.CreateModules(cfg)
+	mods, err := config.CreateModules(cfg, ctx.Names)
 	if err != nil {
 		return nil, err
 	}
