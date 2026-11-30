@@ -2,9 +2,6 @@ package graph
 
 import (
 	"fmt"
-	"io"
-	"os/exec"
-	"strings"
 
 	"github.com/criteo/traffic-mirroring/mirror"
 	"github.com/emicklei/dot"
@@ -15,15 +12,6 @@ func FromModule(m mirror.Module) *dot.Graph {
 	g.Attr("nodesep", "2")
 	processNode(g, nil, m)
 	return g
-}
-
-func GraphSVG(g *dot.Graph, w io.Writer) error {
-	fmt.Println(g.String())
-	cmd := exec.Command("dot", "-Tsvg")
-	cmd.Stdin = strings.NewReader(g.String())
-	cmd.Stdout = w
-
-	return cmd.Run()
 }
 
 func processNode(g *dot.Graph, parents []dot.Node, m mirror.Module) []dot.Node {
