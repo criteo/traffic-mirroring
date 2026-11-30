@@ -35,7 +35,10 @@ type splitByModule struct {
 }
 
 type SplitBy struct {
-	cfg         SplitByConfig
+	cfg SplitByConfig
+	// names gives every pipeline the names of the one built to check the
+	// config, so metric labels don't grow with each new value.
+	names       *mirror.Namer
 	ctx         *mirror.ModuleContext
 	out         chan mirror.Request
 	modules     map[interface{}]*splitByModule
@@ -50,13 +53,15 @@ func NewSplitBy(ctx *mirror.ModuleContext, cfg []byte) (mirror.Module, error) {
 	}
 
 	// check that the module compiles
-	_, err = config.CreateModule(c.Pipeline)
+	names := ctx.Names.Clone()
+	_, err = config.CreateModule(c.Pipeline, ctx.Names)
 	if err != nil {
 		return nil, err
 	}
 
 	mod := &SplitBy{
 		cfg:     c,
+		names:   names,
 		out:     make(chan mirror.Request),
 		ctx:     ctx,
 		modules: map[interface{}]*splitByModule{},
@@ -139,7 +144,7 @@ func (m *SplitBy) selectIn(r mirror.Request) (chan mirror.Request, error) {
 	}
 
 	log.Debugf("%s: creating pipeline for value %q", SplitByName, e)
-	mod, err := config.CreateModule(m.cfg.Pipeline)
+	mod, err := config.CreateModule(m.cfg.Pipeline, m.names.Clone())
 	if err != nil {
 		return nil, err
 	}

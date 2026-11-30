@@ -8,37 +8,41 @@ import (
 	"github.com/criteo/traffic-mirroring/mirror/registry"
 )
 
-var moduleIndex = map[string]int{}
-
 type Module struct {
 	Type   string
 	Name   string
 	Config json.RawMessage
 }
 
-func CreateModule(b []byte) (mirror.Module, error) {
+// CreateModule creates the module b describes. names gives it a default
+// name when the config has none, and is passed on to the modules it creates;
+// nil means a new Namer.
+func CreateModule(b []byte, names *mirror.Namer) (mirror.Module, error) {
 	mc := Module{}
 	err := json.Unmarshal(b, &mc)
 	if err != nil {
 		return nil, fmt.Errorf("error reading module config: %w", err)
 	}
 
+	if names == nil {
+		names = mirror.NewNamer()
+	}
+
 	name := mc.Name
 	if name == "" {
-		name = fmt.Sprintf("%s.%d", mc.Type, moduleIndex[mc.Type])
+		name = names.Name(mc.Type)
 	}
-	moduleIndex[mc.Type]++
 
 	ctx := &mirror.ModuleContext{
-		Type: mc.Type,
-		Name: name,
+		Type:  mc.Type,
+		Name:  name,
+		Names: names,
 	}
-	go ctx.Run()
 
 	return registry.Create(mc.Type, ctx, mc.Config)
 }
 
-func CreateModules(b []byte) ([]mirror.Module, error) {
+func CreateModules(b []byte, names *mirror.Namer) ([]mirror.Module, error) {
 	res := []mirror.Module{}
 
 	c := []json.RawMessage{}
@@ -47,8 +51,12 @@ func CreateModules(b []byte) ([]mirror.Module, error) {
 		return nil, fmt.Errorf("error reading module config: %w", err)
 	}
 
+	if names == nil {
+		names = mirror.NewNamer()
+	}
+
 	for _, mc := range c {
-		mod, err := CreateModule(mc)
+		mod, err := CreateModule(mc, names)
 		if err != nil {
 			return nil, err
 		}

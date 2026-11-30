@@ -28,16 +28,20 @@ func GraphSVG(g *dot.Graph, w io.Writer) error {
 
 func processNode(g *dot.Graph, parents []dot.Node, m mirror.Module) []dot.Node {
 	ctx := m.Context()
-	current := g.Node(ctx.Name)
+	// Pipelines created by control.split_by reuse the same module names:
+	// identify nodes by context so each pipeline keeps its own nodes.
+	current := g.Node(fmt.Sprintf("%p", ctx))
 	role := ctx.Role()
 
-	if role != "virtual" {
+	if role == "virtual" {
+		current.Attr("label", ctx.Name)
+	} else {
 		current.Attr("label", dot.HTML(
 			fmt.Sprintf(`
 				%s<BR />
 				<FONT point-size="11"><B>Throughput:</B>&nbsp;&nbsp;&nbsp;%d/s</FONT><BR />
 				<FONT point-size="10">%s</FONT>
-			`, ctx.Name, ctx.RPS, ctx.Type),
+			`, ctx.Name, ctx.RPS(), ctx.Type),
 		))
 	}
 

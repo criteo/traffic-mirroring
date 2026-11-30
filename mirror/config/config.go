@@ -29,8 +29,9 @@ func (p *pipeline) Output() <-chan mirror.Request {
 }
 func (p *pipeline) UnmarshalJSON(b []byte) error {
 	ctx := &mirror.ModuleContext{
-		Name: "Pipeline",
-		Type: "virtual.pipeline",
+		Name:  "Pipeline",
+		Type:  "virtual.pipeline",
+		Names: mirror.NewNamer(),
 	}
 	m, err := registry.Create("control.seq", ctx, b)
 	if err != nil {

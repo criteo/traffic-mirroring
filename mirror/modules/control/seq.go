@@ -21,7 +21,7 @@ type Seq struct {
 }
 
 func NewSeq(ctx *mirror.ModuleContext, cfg []byte) (mirror.Module, error) {
-	mods, err := config.CreateModules(cfg)
+	mods, err := config.CreateModules(cfg, ctx.Names)
 	if err != nil {
 		return nil, err
 	}
