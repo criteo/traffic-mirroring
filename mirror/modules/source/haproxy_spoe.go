@@ -153,7 +153,7 @@ func (m *HAProxySPOE) Output() <-chan mirror.Request {
 }
 
 func (m *HAProxySPOE) SetInput(c <-chan mirror.Request) {
-	log.Fatalf("%s: connot accept input", HAProxySPOEName)
+	log.Fatalf("%s: cannot accept input", HAProxySPOEName)
 }
 
 func (m *HAProxySPOE) start() error {

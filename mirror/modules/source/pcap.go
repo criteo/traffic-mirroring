@@ -82,7 +82,7 @@ func (m *PCap) Output() <-chan mirror.Request {
 }
 
 func (m *PCap) SetInput(c <-chan mirror.Request) {
-	log.Fatalf("%s: connot accept input", PCapName)
+	log.Fatalf("%s: cannot accept input", PCapName)
 }
 
 func (m *PCap) start() error {

@@ -1,7 +1,9 @@
 package config
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 
@@ -48,11 +50,30 @@ type Config struct {
 	Pipeline *pipeline `json:"pipeline,omitempty"`
 }
 
+// Create reads a config: an object with "pipeline" and an optional
+// "listen_addr", or a bare pipeline (a list of modules), the form the README
+// used to show.
 func Create(r io.Reader) (Config, error) {
 	cfg := Config{}
-	err := json.NewDecoder(r).Decode(&cfg)
+
+	b, err := io.ReadAll(r)
 	if err != nil {
 		return cfg, fmt.Errorf("error reading config: %w", err)
 	}
+
+	if trimmed := bytes.TrimSpace(b); len(trimmed) > 0 && trimmed[0] == '[' {
+		cfg.Pipeline = &pipeline{}
+		err = json.Unmarshal(trimmed, cfg.Pipeline)
+	} else {
+		err = json.Unmarshal(b, &cfg)
+	}
+	if err != nil {
+		return cfg, fmt.Errorf("error reading config: %w", err)
+	}
+
+	if cfg.Pipeline == nil {
+		return cfg, errors.New("error reading config: pipeline is required")
+	}
+
 	return cfg, nil
 }
