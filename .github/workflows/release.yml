@@ -33,7 +33,7 @@ jobs:
         run: go build -v -ldflags "-linkmode external -extldflags -static" -tags=netgo .
 
       - name: Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3.0.4
         with:
           generate_release_notes: true
           files: traffic-mirroring
