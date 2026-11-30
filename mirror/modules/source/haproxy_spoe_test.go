@@ -1,6 +1,7 @@
 package source
 
 import (
+	"bytes"
 	"encoding/json"
 	"io/ioutil"
 	"net"
@@ -10,7 +11,9 @@ import (
 	"time"
 
 	"github.com/criteo/traffic-mirroring/mirror"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
 )
 
 const preamble = "\x00\x00\x00\x7b\x01\x00\x00\x00\x01\x00\x00\x12\x73\x75\x70\x70" +
@@ -21,6 +24,21 @@ const preamble = "\x00\x00\x00\x7b\x01\x00\x00\x00\x01\x00\x00\x12\x73\x75\x70\x
 	"\x65\x6e\x67\x69\x6e\x65\x2d\x69\x64\x08\x24\x38\x41\x38\x33\x35" +
 	"\x32\x39\x45\x2d\x42\x33\x34\x30\x2d\x34\x42\x38\x37\x2d\x39\x34" +
 	"\x41\x45\x2d\x42\x44\x38\x31\x36\x46\x42\x45\x39\x33\x32\x46"
+
+// openSPOEConns keeps the test connections reachable, so the garbage
+// collector doesn't close them. When haproxy-spoe-go v1.0.8 sees a
+// connection close (or hits its 1 s read timeout) it writes its DISCONNECT
+// frame while its reply goroutine may still be writing an ACK, a data race
+// go test -race reports. The tests leave connections open and finish well
+// within the timeout.
+var openSPOEConns []net.Conn
+
+func dialSPOE(t *testing.T, path string) net.Conn {
+	conn, err := net.Dial("unix", path)
+	require.NoError(t, err)
+	openSPOEConns = append(openSPOEConns, conn)
+	return conn
+}
 
 type spoeTestCase struct {
 	name     string
@@ -126,14 +144,16 @@ func TestHAProxySPOE(t *testing.T) {
 			require.NoError(t, err)
 
 			go func() {
-				conn, err := net.Dial("unix", name+"spoe.sock")
-				require.NoError(t, err)
+				conn := dialSPOE(t, name+"spoe.sock")
 
 				conn.Write([]byte(preamble))
 				conn.Write(testCase.spoe)
 			}()
 
 			req := <-mod.Output()
+			require.NotNil(t, req.Time)
+			require.WithinDuration(t, time.Now(), req.Time.AsTime(), time.Minute)
+			req.Time = nil
 			require.Equal(t, testCase.expected, req)
 		})
 	}
@@ -158,14 +178,16 @@ func TestHAProxySPOECustomMapping(t *testing.T) {
 			require.NoError(t, err)
 
 			go func() {
-				conn, err := net.Dial("unix", name+"spoe.sock")
-				require.NoError(t, err)
+				conn := dialSPOE(t, name+"spoe.sock")
 
 				conn.Write([]byte(preamble))
 				conn.Write(testCase.spoe)
 			}()
 
 			req := <-mod.Output()
+			require.NotNil(t, req.Time)
+			require.WithinDuration(t, time.Now(), req.Time.AsTime(), time.Minute)
+			req.Time = nil
 			require.Equal(t, testCase.expected, req)
 		})
 	}
@@ -233,4 +255,58 @@ func TestHAProxySPOEKeepsNonSocketFile(t *testing.T) {
 	b, err := os.ReadFile(path)
 	require.NoError(t, err)
 	require.Equal(t, "data", string(b))
+}
+
+func TestHAProxySPOEDropsUnknownMethod(t *testing.T) {
+	dir := socketDir(t)
+	sock := filepath.Join(dir, "spoe.sock")
+
+	ctx := &mirror.ModuleContext{Name: "spoe-drop-test"}
+	mod, err := NewHAProxySPOE(ctx, []byte(`{"listen_addr": "@`+sock+`"}`))
+	require.NoError(t, err)
+
+	bad := bytes.Replace(spoeTestCases[0].spoe, []byte("\x03GET"), []byte("\x03XYZ"), 1)
+	require.NotEqual(t, spoeTestCases[0].spoe, bad)
+
+	conn := dialSPOE(t, sock)
+	conn.Write([]byte(preamble))
+	conn.Write(bad)
+	conn.Write(spoeTestCases[1].spoe)
+
+	// The library handles frames concurrently: only the POST comes out, and
+	// the other one is counted as invalid.
+	req := <-mod.Output()
+	require.Equal(t, mirror.Method_POST, req.Method)
+	require.Eventually(t, func() bool {
+		return testutil.ToFloat64(spoeInvalidTotal.WithLabelValues("spoe-drop-test")) == 1
+	}, 500*time.Millisecond, time.Millisecond)
+	select {
+	case req := <-mod.Output():
+		t.Fatalf("request with an unknown method was forwarded: %v", &req)
+	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+func TestMapMetaTypes(t *testing.T) {
+	for _, tc := range []struct {
+		in       interface{}
+		expected *mirror.MetaValue
+	}{
+		{"s", &mirror.MetaValue{Value: &mirror.MetaValue_String_{String_: "s"}}},
+		{[]byte("b"), &mirror.MetaValue{Value: &mirror.MetaValue_String_{String_: "b"}}},
+		{net.ParseIP("10.0.0.1").To4(), &mirror.MetaValue{Value: &mirror.MetaValue_String_{String_: "10.0.0.1"}}},
+		{net.ParseIP("2001:db8::1"), &mirror.MetaValue{Value: &mirror.MetaValue_String_{String_: "2001:db8::1"}}},
+		{-3, &mirror.MetaValue{Value: &mirror.MetaValue_Int{Int: -3}}},
+		{uint(443), &mirror.MetaValue{Value: &mirror.MetaValue_Int{Int: 443}}},
+		{true, &mirror.MetaValue{Value: &mirror.MetaValue_Bool{Bool: true}}},
+		{nil, nil},
+	} {
+		req := mirror.Request{}
+		require.NoError(t, mapMeta("k")(&req, tc.in))
+		if tc.expected == nil {
+			require.NotContains(t, req.Meta, "k")
+			continue
+		}
+		require.True(t, proto.Equal(tc.expected, req.Meta["k"]), "%T: got %v", tc.in, req.Meta["k"])
+	}
 }
