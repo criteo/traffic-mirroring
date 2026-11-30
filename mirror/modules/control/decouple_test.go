@@ -25,10 +25,10 @@ func TestDecoupleDrops(t *testing.T) {
 	mod, err := NewDecouple(&mirror.ModuleContext{Name: "decouple-test"}, []byte(`{"quiet": true, "queue_size": 2}`))
 	require.NoError(t, err)
 
-	in := make(chan mirror.Request)
+	in := make(chan *mirror.Request)
 	mod.SetInput(in)
 	for i := 0; i < 5; i++ {
-		in <- mirror.Request{}
+		in <- &mirror.Request{}
 	}
 	close(in)
 

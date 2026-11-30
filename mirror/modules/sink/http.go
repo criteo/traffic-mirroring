@@ -49,7 +49,7 @@ type HTTPConfig struct {
 
 type HTTP struct {
 	ctx    *mirror.ModuleContext
-	out    chan mirror.Request
+	out    chan *mirror.Request
 	client *http.Client
 	cfg    HTTPConfig
 
@@ -87,7 +87,7 @@ func NewHTTP(ctx *mirror.ModuleContext, cfg []byte) (mirror.Module, error) {
 	mod := &HTTP{
 		ctx:        ctx,
 		cfg:        c,
-		out:        make(chan mirror.Request),
+		out:        make(chan *mirror.Request),
 		client:     httpClient,
 		numWorkers: numWorkers,
 	}
@@ -102,7 +102,7 @@ func (m *HTTP) Children() [][]mirror.Module {
 	return nil
 }
 
-func (m *HTTP) Output() <-chan mirror.Request {
+func (m *HTTP) Output() <-chan *mirror.Request {
 	return m.out
 }
 
@@ -110,7 +110,7 @@ func (m *HTTP) Output() <-chan mirror.Request {
 // previous pool grew and shrank with a counter shared by the workers without
 // synchronization, which could leave the counter at its maximum with no
 // worker left and block the pipeline forever.
-func (m *HTTP) SetInput(c <-chan mirror.Request) {
+func (m *HTTP) SetInput(c <-chan *mirror.Request) {
 	wg := sync.WaitGroup{}
 	wg.Add(m.numWorkers)
 	for i := 0; i < m.numWorkers; i++ {
@@ -128,7 +128,7 @@ func (m *HTTP) SetInput(c <-chan mirror.Request) {
 	}()
 }
 
-func (m *HTTP) sendRequest(req mirror.Request) {
+func (m *HTTP) sendRequest(req *mirror.Request) {
 	m.ctx.HandledRequest()
 	baseURL, err := m.cfg.TargetURL.Eval(req)
 	if err != nil {

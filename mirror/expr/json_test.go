@@ -13,7 +13,7 @@ func TestJSONString(t *testing.T) {
 	err := json.Unmarshal([]byte(`"str"`), e)
 	require.NoError(t, err)
 
-	v, err := e.Eval(mirror.Request{})
+	v, err := e.Eval(&mirror.Request{})
 	require.NoError(t, err)
 
 	require.Equal(t, "str", v)

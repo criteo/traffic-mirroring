@@ -14,17 +14,17 @@ func TestFanout(t *testing.T) {
 	]`))
 	require.NoError(t, err)
 
-	expected := mirror.Request{Path: "test"}
-	in := make(chan mirror.Request, 1)
+	expected := &mirror.Request{Path: "test"}
+	in := make(chan *mirror.Request, 1)
 	in <- expected
 
 	mod.SetInput(in)
 	close(in)
 
-	out := []mirror.Request{}
+	out := []*mirror.Request{}
 	for r := range mod.Output() {
 		out = append(out, r)
 	}
 
-	require.Equal(t, []mirror.Request{expected, expected}, out)
+	require.Equal(t, []*mirror.Request{expected, expected}, out)
 }

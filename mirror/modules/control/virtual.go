@@ -20,10 +20,10 @@ func (m *Virtual) Children() [][]mirror.Module {
 	return nil
 }
 
-func (m *Virtual) Output() <-chan mirror.Request {
+func (m *Virtual) Output() <-chan *mirror.Request {
 	return nil
 }
 
-func (m *Virtual) SetInput(c <-chan mirror.Request) {
+func (m *Virtual) SetInput(c <-chan *mirror.Request) {
 
 }

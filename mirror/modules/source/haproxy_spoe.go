@@ -55,7 +55,7 @@ type HAProxySPOEConfig struct {
 type HAProxySPOE struct {
 	cfg         HAProxySPOEConfig
 	ctx         *mirror.ModuleContext
-	out         chan mirror.Request
+	out         chan *mirror.Request
 	mapping     map[string]mappingFunc
 	idleTimeout time.Duration
 }
@@ -63,7 +63,7 @@ type HAProxySPOE struct {
 func NewHAProxySPOE(ctx *mirror.ModuleContext, cfg []byte) (mirror.Module, error) {
 	mod := &HAProxySPOE{
 		ctx:     ctx,
-		out:     make(chan mirror.Request),
+		out:     make(chan *mirror.Request),
 		mapping: map[string]mappingFunc{},
 	}
 
@@ -148,11 +148,11 @@ func (m *HAProxySPOE) Children() [][]mirror.Module {
 	return nil
 }
 
-func (m *HAProxySPOE) Output() <-chan mirror.Request {
+func (m *HAProxySPOE) Output() <-chan *mirror.Request {
 	return m.out
 }
 
-func (m *HAProxySPOE) SetInput(c <-chan mirror.Request) {
+func (m *HAProxySPOE) SetInput(c <-chan *mirror.Request) {
 	log.Fatalf("%s: cannot accept input", HAProxySPOEName)
 }
 
@@ -195,7 +195,7 @@ func (m *HAProxySPOE) handleMessage(msgs *spoe.MessageIterator) ([]spoe.Action, 
 	for msgs.Next() {
 		msg := msgs.Message
 
-		req := mirror.Request{Time: timestamppb.Now()}
+		req := &mirror.Request{Time: timestamppb.Now()}
 
 		// Drop a request with an argument that can't be mapped rather than
 		// mirror it wrong: an unknown method used to be sent as GET.
@@ -208,7 +208,7 @@ func (m *HAProxySPOE) handleMessage(msgs *spoe.MessageIterator) ([]spoe.Action, 
 				continue
 			}
 
-			if err := f(&req, arg.Value); err != nil && mapErr == nil {
+			if err := f(req, arg.Value); err != nil && mapErr == nil {
 				mapErr = fmt.Errorf("argument %q: %w", arg.Name, err)
 			}
 		}
@@ -319,27 +319,27 @@ func mapMeta(name string) mappingFunc {
 			// The sample fetch returned nothing: leave the meta unset.
 		case string:
 			req.Meta[name] = &mirror.MetaValue{
-				Value: &mirror.MetaValue_String_{t},
+				Value: &mirror.MetaValue_String_{String_: t},
 			}
 		case []byte:
 			req.Meta[name] = &mirror.MetaValue{
-				Value: &mirror.MetaValue_String_{string(t)},
+				Value: &mirror.MetaValue_String_{String_: string(t)},
 			}
 		case net.IP:
 			req.Meta[name] = &mirror.MetaValue{
-				Value: &mirror.MetaValue_String_{t.String()},
+				Value: &mirror.MetaValue_String_{String_: t.String()},
 			}
 		case int:
 			req.Meta[name] = &mirror.MetaValue{
-				Value: &mirror.MetaValue_Int{int64(t)},
+				Value: &mirror.MetaValue_Int{Int: int64(t)},
 			}
 		case uint:
 			req.Meta[name] = &mirror.MetaValue{
-				Value: &mirror.MetaValue_Int{int64(t)},
+				Value: &mirror.MetaValue_Int{Int: int64(t)},
 			}
 		case bool:
 			req.Meta[name] = &mirror.MetaValue{
-				Value: &mirror.MetaValue_Bool{t},
+				Value: &mirror.MetaValue_Bool{Bool: t},
 			}
 
 		default:

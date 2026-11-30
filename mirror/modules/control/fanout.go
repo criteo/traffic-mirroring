@@ -18,9 +18,9 @@ func init() {
 
 type Fanout struct {
 	ctx     *mirror.ModuleContext
-	out     chan mirror.Request
+	out     chan *mirror.Request
 	modules []mirror.Module
-	in      []chan mirror.Request
+	in      []chan *mirror.Request
 
 	outClosed uint32
 }
@@ -28,7 +28,7 @@ type Fanout struct {
 func NewFanout(ctx *mirror.ModuleContext, cfg []byte) (mirror.Module, error) {
 	mod := &Fanout{
 		ctx: ctx,
-		out: make(chan mirror.Request),
+		out: make(chan *mirror.Request),
 	}
 
 	mods, err := config.CreateModules(cfg, ctx.Names)
@@ -37,7 +37,7 @@ func NewFanout(ctx *mirror.ModuleContext, cfg []byte) (mirror.Module, error) {
 	}
 
 	for _, sub := range mods {
-		in := make(chan mirror.Request)
+		in := make(chan *mirror.Request)
 		mod.in = append(mod.in, in)
 		sub.SetInput(in)
 		go mod.consume(sub)
@@ -60,11 +60,11 @@ func (m *Fanout) Children() [][]mirror.Module {
 	return res
 }
 
-func (m *Fanout) Output() <-chan mirror.Request {
+func (m *Fanout) Output() <-chan *mirror.Request {
 	return m.out
 }
 
-func (m *Fanout) SetInput(c <-chan mirror.Request) {
+func (m *Fanout) SetInput(c <-chan *mirror.Request) {
 	go func() {
 		for r := range c {
 			for _, i := range m.in {

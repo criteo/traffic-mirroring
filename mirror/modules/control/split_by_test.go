@@ -19,7 +19,7 @@ func TestSplitByReusesModuleNames(t *testing.T) {
 	}`))
 	require.NoError(t, err)
 
-	in := make(chan mirror.Request)
+	in := make(chan *mirror.Request)
 	mod.SetInput(in)
 	go func() {
 		for range mod.Output() {
@@ -28,7 +28,7 @@ func TestSplitByReusesModuleNames(t *testing.T) {
 
 	const keys = 20
 	for i := 0; i < keys; i++ {
-		in <- mirror.Request{Path: fmt.Sprintf("/%d", i)}
+		in <- &mirror.Request{Path: fmt.Sprintf("/%d", i)}
 	}
 
 	require.Eventually(t, func() bool { return len(mod.Children()) == keys }, time.Second, time.Millisecond)
@@ -53,9 +53,9 @@ func TestSplitByShutdownFlushesPipelines(t *testing.T) {
 	require.NoError(t, err)
 
 	const total = 200
-	in := make(chan mirror.Request, total)
+	in := make(chan *mirror.Request, total)
 	for i := 0; i < total; i++ {
-		in <- mirror.Request{Path: fmt.Sprintf("/%d", i%10)}
+		in <- &mirror.Request{Path: fmt.Sprintf("/%d", i%10)}
 	}
 	close(in)
 	mod.SetInput(in)
@@ -77,7 +77,7 @@ func TestSplitByReapsInactivePipelines(t *testing.T) {
 	s.reapEvery = 5 * time.Millisecond
 	s.inactiveAfter = 10 * time.Millisecond
 
-	in := make(chan mirror.Request)
+	in := make(chan *mirror.Request)
 	mod.SetInput(in)
 	go func() {
 		for range mod.Output() {
@@ -91,13 +91,13 @@ func TestSplitByReapsInactivePipelines(t *testing.T) {
 		}
 	}
 
-	in <- mirror.Request{Path: "/a"}
+	in <- &mirror.Request{Path: "/a"}
 	require.Eventually(t, hasPipelineFor("/a"), time.Second, time.Millisecond)
 
 	require.Eventually(t, hasPipelineFor("Awaiting data"), time.Second, time.Millisecond)
 
 	// A new request for the same value gets a new pipeline.
-	in <- mirror.Request{Path: "/a"}
+	in <- &mirror.Request{Path: "/a"}
 	require.Eventually(t, hasPipelineFor("/a"), time.Second, time.Millisecond)
 	close(in)
 }

@@ -27,7 +27,7 @@ type RateLimitConfig struct {
 type RateLimit struct {
 	ctx *mirror.ModuleContext
 	cfg RateLimitConfig
-	out chan mirror.Request
+	out chan *mirror.Request
 
 	// interval is set when rps doesn't depend on the request.
 	interval time.Duration
@@ -47,11 +47,11 @@ func NewRateLimit(ctx *mirror.ModuleContext, cfg []byte) (mirror.Module, error) 
 	mod := &RateLimit{
 		ctx: ctx,
 		cfg: c,
-		out: make(chan mirror.Request),
+		out: make(chan *mirror.Request),
 	}
 
 	if c.RPS.Static() {
-		mod.interval, err = mod.evalInterval(mirror.Request{})
+		mod.interval, err = mod.evalInterval(&mirror.Request{})
 		if err != nil {
 			return nil, err
 		}
@@ -68,11 +68,11 @@ func (m *RateLimit) Children() [][]mirror.Module {
 	return nil
 }
 
-func (m *RateLimit) Output() <-chan mirror.Request {
+func (m *RateLimit) Output() <-chan *mirror.Request {
 	return m.out
 }
 
-func (m *RateLimit) SetInput(c <-chan mirror.Request) {
+func (m *RateLimit) SetInput(c <-chan *mirror.Request) {
 	go func() {
 		for r := range c {
 			interval := m.interval
@@ -99,7 +99,7 @@ func (m *RateLimit) SetInput(c <-chan mirror.Request) {
 	}()
 }
 
-func (m *RateLimit) evalInterval(r mirror.Request) (time.Duration, error) {
+func (m *RateLimit) evalInterval(r *mirror.Request) (time.Duration, error) {
 	v, err := m.cfg.RPS.EvalFloat(r)
 	if err != nil {
 		return 0, fmt.Errorf("cannot evaluate rps: %s", err)

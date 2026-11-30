@@ -19,7 +19,7 @@ type AnyExpr struct {
 	e Expr
 }
 
-func (e *AnyExpr) Eval(r mirror.Request) (interface{}, error) {
+func (e *AnyExpr) Eval(r *mirror.Request) (interface{}, error) {
 	return e.e.Eval(r)
 }
 
@@ -66,7 +66,7 @@ func (e *StringExpr) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
-func (e *StringExpr) Eval(r mirror.Request) (string, error) {
+func (e *StringExpr) Eval(r *mirror.Request) (string, error) {
 	v, err := e.e.Eval(r)
 	if err != nil {
 		return "", err
@@ -92,7 +92,7 @@ func (e *NumberExpr) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
-func (e *NumberExpr) EvalInt(r mirror.Request) (int, error) {
+func (e *NumberExpr) EvalInt(r *mirror.Request) (int, error) {
 	v, err := e.e.Eval(r)
 	if err != nil {
 		return 0, err
@@ -110,7 +110,7 @@ func (e *NumberExpr) EvalInt(r mirror.Request) (int, error) {
 	}
 }
 
-func (e *NumberExpr) EvalFloat(r mirror.Request) (float64, error) {
+func (e *NumberExpr) EvalFloat(r *mirror.Request) (float64, error) {
 	v, err := e.e.Eval(r)
 	if err != nil {
 		return 0, err
@@ -145,7 +145,7 @@ func (e *BoolExpr) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
-func (e *BoolExpr) Eval(r mirror.Request) (bool, error) {
+func (e *BoolExpr) Eval(r *mirror.Request) (bool, error) {
 	v, err := e.e.Eval(r)
 	if err != nil {
 		return false, err

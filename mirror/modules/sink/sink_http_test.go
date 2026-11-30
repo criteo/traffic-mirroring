@@ -25,8 +25,8 @@ func TestHTTP(t *testing.T) {
 	mod, err := NewHTTP(&mirror.ModuleContext{}, []byte(`{"target_url": "`+server.URL+`", "timeout": "10s"}`))
 	require.NoError(t, err)
 
-	in := make(chan mirror.Request, 1)
-	in <- mirror.Request{
+	in := make(chan *mirror.Request, 1)
+	in <- &mirror.Request{
 		Method: mirror.Method_GET,
 		Path:   "/index.html",
 		Headers: map[string]*mirror.HeaderValue{
@@ -62,8 +62,8 @@ func TestHTTP_dynamic_target(t *testing.T) {
 	mod, err := NewHTTP(&mirror.ModuleContext{}, []byte(`{"target_url": "{req.meta.target.string}", "timeout": "10s"}`))
 	require.NoError(t, err)
 
-	in := make(chan mirror.Request, 2)
-	in <- mirror.Request{
+	in := make(chan *mirror.Request, 2)
+	in <- &mirror.Request{
 		Method: mirror.Method_GET,
 		Path:   "/index.html",
 		Meta: map[string]*mirror.MetaValue{
@@ -74,7 +74,7 @@ func TestHTTP_dynamic_target(t *testing.T) {
 			"X-Other-Header": {Values: []string{"value1_3"}},
 		},
 	}
-	in <- mirror.Request{
+	in <- &mirror.Request{
 		Method: mirror.Method_GET,
 		Path:   "/index.html",
 		Meta: map[string]*mirror.MetaValue{
@@ -120,8 +120,8 @@ func TestHTTP_content_length(t *testing.T) {
 	mod, err := NewHTTP(&mirror.ModuleContext{}, []byte(`{"target_url": "`+server.URL+`", "timeout": "10s"}`))
 	require.NoError(t, err)
 
-	in := make(chan mirror.Request, 1)
-	in <- mirror.Request{
+	in := make(chan *mirror.Request, 1)
+	in <- &mirror.Request{
 		Method: mirror.Method_POST,
 		Path:   "/submit?a=1",
 		Headers: map[string]*mirror.HeaderValue{
@@ -165,10 +165,10 @@ func TestHTTP_parallel(t *testing.T) {
 	mod, err := NewHTTP(&mirror.ModuleContext{}, []byte(`{"target_url": "`+server.URL+`", "timeout": "10s", "parallel": 4}`))
 	require.NoError(t, err)
 
-	in := make(chan mirror.Request)
+	in := make(chan *mirror.Request)
 	mod.SetInput(in)
 	for i := 0; i < total; i++ {
-		in <- mirror.Request{Method: mirror.Method_GET, Path: "/"}
+		in <- &mirror.Request{Method: mirror.Method_GET, Path: "/"}
 	}
 	close(in)
 	for range mod.Output() {

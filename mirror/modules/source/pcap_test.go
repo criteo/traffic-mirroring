@@ -51,7 +51,7 @@ func (c *tcpConn) packet(t *testing.T, syn bool, payload string) gopacket.Packet
 }
 
 func TestPCapReassemblesConcurrentConnections(t *testing.T) {
-	m := &PCap{ctx: &mirror.ModuleContext{}, out: make(chan mirror.Request, 10)}
+	m := &PCap{ctx: &mirror.ModuleContext{}, out: make(chan *mirror.Request, 10)}
 
 	a := &tcpConn{srcPort: 40000, seq: 1000}
 	b := &tcpConn{srcPort: 40001, seq: 5000}
@@ -72,7 +72,7 @@ func TestPCapReassemblesConcurrentConnections(t *testing.T) {
 
 	m.assemble(packets)
 
-	got := []mirror.Request{}
+	got := []*mirror.Request{}
 	timeout := time.After(2 * time.Second)
 	for len(got) < 2 {
 		select {

@@ -114,9 +114,12 @@ func (n *Namer) Clone() *Namer {
 	return c
 }
 
+// Module is a step of a pipeline. Requests are passed by pointer and may be
+// shared: control.fanout sends the same request to all its children. Modules
+// must not modify the requests they receive.
 type Module interface {
 	Context() *ModuleContext
-	SetInput(<-chan Request)
-	Output() <-chan Request
+	SetInput(<-chan *Request)
+	Output() <-chan *Request
 	Children() [][]Module
 }
