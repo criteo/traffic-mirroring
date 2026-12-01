@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"strings"
 
+	"cel.dev/cel-go/cel"
 	"github.com/criteo/traffic-mirroring/mirror"
-	"github.com/google/cel-go/cel"
 )
 
 type Expr interface {
