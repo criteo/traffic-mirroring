@@ -87,6 +87,21 @@ Requests get the time they were received. A request with an argument that can't 
 method traffic-mirroring doesn't know, such as `PROPFIND`) is dropped and counted in
 `spoe_invalid_messages_total`.
 
+##### Large bodies
+
+HAProxy only sends the part of `req.body` that fits in its buffer and in a SPOE frame, both limited by
+`tune.bufsize` (16 KiB by default): a larger body is cut without any error, at about `tune.bufsize` minus
+the size of the other arguments (`headers` mostly). The request still reaches its backend unchanged, only
+the mirrored copy is affected. With `tune.bufsize 33792`, bodies stop at about 32.4 KiB, and the mirroring
+targets receive a request whose `Content-Length` matches the cut body.
+
+A request whose body is shorter than its `Content-Length` is therefore dropped and counted in
+`spoe_truncated_bodies_total`. A request without `Content-Length` (chunked) can't be checked and is mirrored
+as received.
+
+To mirror larger bodies, raise `tune.bufsize`, which costs memory on every connection of the HAProxy
+instance.
+
 ##### Mapping
 
 This config key allows to customize the mapping between SPOE arguments and traffic-mirroring, and add metas to the request.
@@ -376,6 +391,7 @@ With `listen_addr` set, `/metrics` exposes, labelled by module name:
 | `file_written_bytes_total`              | Bytes written by `sink.file`                             |
 | `decouple_dropped_total`                | Requests dropped by `control.decouple`                   |
 | `spoe_invalid_messages_total`           | SPOE messages and malformed frames dropped by `source.haproxy_spoe` |
+| `spoe_truncated_bodies_total`           | Requests dropped by `source.haproxy_spoe` because HAProxy cut their body |
 
 ## Integration tests
 

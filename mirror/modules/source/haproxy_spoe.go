@@ -38,6 +38,11 @@ var (
 		Name: "spoe_invalid_messages_total",
 		Help: "The total number of SPOE messages and frames dropped because they could not be decoded or mapped",
 	}, []string{"module"})
+
+	spoeTruncatedTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "spoe_truncated_bodies_total",
+		Help: "The total number of requests dropped because HAProxy sent a body shorter than their Content-Length",
+	}, []string{"module"})
 )
 
 func init() {
@@ -253,6 +258,14 @@ func (m *HAProxySPOE) handleRequest(r *request.Request) {
 			continue
 		}
 
+		// HAProxy only sends the part of the body that fits in a SPOE
+		// frame: drop the request rather than mirror a cut body.
+		if got, want, ok := truncatedBody(req); ok {
+			spoeTruncatedTotal.WithLabelValues(m.ctx.Name).Inc()
+			log.Debugf("%s: dropping %s %s: body truncated to %d of %d bytes", HAProxySPOEName, req.Method, req.Path, got, want)
+			continue
+		}
+
 		m.ctx.HandledRequest()
 		m.out <- req
 	}
@@ -411,6 +424,22 @@ func mapBody(req *mirror.Request, value interface{}) error {
 	copy(req.Body, body)
 
 	return nil
+}
+
+// truncatedBody reports whether the body is shorter than the request's
+// Content-Length. A request without a mapped body, or without a valid
+// Content-Length (chunked), is never reported.
+func truncatedBody(req *mirror.Request) (got, want int64, truncated bool) {
+	h, ok := req.Headers["Content-Length"]
+	if req.Body == nil || !ok || len(h.Values) == 0 {
+		return 0, 0, false
+	}
+	want, err := strconv.ParseInt(strings.TrimSpace(h.Values[0]), 10, 64)
+	if err != nil {
+		return 0, 0, false
+	}
+	got = int64(len(req.Body))
+	return got, want, got < want
 }
 
 func mapMeta(name string) mappingFunc {
