@@ -125,6 +125,33 @@ func TestBodiesStayIntactWhenSinkLags(t *testing.T) {
 	assert.Zero(t, corrupted, "requests whose body changed on the way")
 }
 
+// TestDropsTruncatedBodies sends a body larger than HAProxy's buffer: the
+// SPOE message only carries its beginning, so the agent must drop the
+// request instead of mirroring a cut body.
+func TestDropsTruncatedBodies(t *testing.T) {
+	target := newRecorder(t, 0)
+	admin := fmt.Sprintf("127.0.0.1:%d", freePort(t))
+	s := startStack(t, stackConfig{
+		adminAddr: admin,
+		pipeline:  []any{obj{"type": "sink.http", "name": "sink", "config": obj{"target_url": target.URL, "timeout": "2s"}}},
+	})
+
+	// Larger than tune.bufsize (16 KiB by default).
+	big := randomBody(2, 64*1024)
+	require.True(t, s.send(http.MethodPost, "/big", nil, big))
+	require.True(t, s.send(http.MethodPost, "/small", nil, []byte("small")))
+
+	got := target.wait(t, 1, 5*time.Second)
+	assert.Equal(t, "/small", got[0].URI)
+	assert.Equal(t, float64(1), metric(t, admin, `spoe_truncated_bodies_total{module="source"}`))
+	assert.NotContains(t, uris(target.requests()), "/big")
+	for _, r := range s.origin.requests() {
+		if r.URI == "/big" {
+			assert.Equal(t, len(big), len(r.Body), "the origin gets the whole body")
+		}
+	}
+}
+
 // TestRoutesOnMeta maps the target sent in X-Mirroring-Target to a meta
 // value and uses it as the sink's target URL, with the production pipeline.
 func TestRoutesOnMeta(t *testing.T) {

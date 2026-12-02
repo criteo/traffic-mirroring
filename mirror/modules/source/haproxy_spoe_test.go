@@ -448,3 +448,27 @@ func TestSPOEConnCheckFrames(t *testing.T) {
 	}
 	require.Error(t, c.checkFrames([]byte{0, 0x20, 0, 1}))
 }
+
+func TestTruncatedBody(t *testing.T) {
+	cl := func(v ...string) map[string]*mirror.HeaderValue {
+		return map[string]*mirror.HeaderValue{"Content-Length": {Values: v}}
+	}
+	cases := []struct {
+		name      string
+		req       *mirror.Request
+		truncated bool
+	}{
+		{"complete", &mirror.Request{Headers: cl("5"), Body: []byte("12345")}, false},
+		{"truncated", &mirror.Request{Headers: cl("10"), Body: []byte("12345")}, true},
+		{"empty body announced", &mirror.Request{Headers: cl("3"), Body: []byte{}}, true},
+		{"no Content-Length (chunked)", &mirror.Request{Headers: map[string]*mirror.HeaderValue{}, Body: []byte("123")}, false},
+		{"invalid Content-Length", &mirror.Request{Headers: cl("abc"), Body: []byte("123")}, false},
+		{"body not mapped", &mirror.Request{Headers: cl("10")}, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			_, _, truncated := truncatedBody(c.req)
+			require.Equal(t, c.truncated, truncated)
+		})
+	}
+}
