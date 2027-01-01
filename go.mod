@@ -3,7 +3,7 @@ module github.com/criteo/traffic-mirroring
 go 1.26.0
 
 require (
-	cel.dev/cel-go v0.33.4
+	cel.dev/cel-go v0.33.5
 	github.com/emicklei/dot v1.11.0
 	github.com/google/gopacket v1.1.19
 	github.com/negasus/haproxy-spoe-go v1.0.9
