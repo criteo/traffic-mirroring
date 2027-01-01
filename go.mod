@@ -6,7 +6,7 @@ require (
 	cel.dev/cel-go v0.33.4
 	github.com/emicklei/dot v1.11.0
 	github.com/google/gopacket v1.1.19
-	github.com/negasus/haproxy-spoe-go v1.0.9
+	github.com/negasus/haproxy-spoe-go v1.1.0
 	github.com/prometheus/client_golang v1.25.0
 	github.com/rakyll/statik v0.1.8
 	github.com/sirupsen/logrus v1.10.2
